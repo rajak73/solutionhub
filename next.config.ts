@@ -1,16 +1,19 @@
 import type { NextConfig } from "next";
 
 const isDev = process.env.NODE_ENV === "development";
+// Cloudflare Turnstile needs its script and iframe origin when it's the CAPTCHA provider.
+const turnstile = process.env.CAPTCHA_PROVIDER === "turnstile" ? " https://challenges.cloudflare.com" : "";
 
 // NFR-04: no third-party scripts, and the page may only talk to its own origin,
 // so an injected script couldn't ship the IndexedDB device token anywhere.
 const csp = [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
+  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}${turnstile}`,
+  `frame-src 'self'${turnstile}`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  `connect-src 'self'${isDev ? " ws: wss:" : ""}`,
+  `connect-src 'self'${isDev ? " ws: wss:" : ""}${turnstile}`,
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
