@@ -1,86 +1,88 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useActionState, useState } from "react";
-import { login, type LoginMethod, type LoginState } from "@/app/actions/auth";
+import { useState, type FormEvent } from "react";
+import { Captcha, type CaptchaConfig } from "@/components/captcha";
 import { DeviceWarning } from "@/components/device-warning";
-import { Field, FormAlert, PasswordInput, PhoneInput, SubmitButton, inputClass } from "@/components/form";
-import { storeDeviceToken, withDeviceSignals } from "@/lib/device-client";
+import { Field, FormAlert, PasswordInput, SubmitButton, inputClass } from "@/components/form";
+import { postJson } from "@/lib/api-client";
+import { deviceSignals, storeDeviceToken } from "@/lib/device-client";
 
-const METHODS: { value: LoginMethod; label: string }[] = [
-  { value: "email", label: "Email" },
-  { value: "phone", label: "Phone number" },
-];
-
-export function LoginForm() {
+/** FR-60: email/username + password only. No signup link, no social login. */
+export function LoginForm({ captcha }: { captcha: CaptchaConfig }) {
   const router = useRouter();
-  const [state, action, pending] = useActionState(async (prev: LoginState, formData: FormData) => {
-    const result = await login(prev, await withDeviceSignals(formData));
-    if (result?.ok) {
-      await storeDeviceToken(result.deviceToken);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string>();
+  const [needCaptcha, setNeedCaptcha] = useState(false);
+  const [captchaToken, setCaptchaToken] = useState("");
+  const [captchaKey, setCaptchaKey] = useState(0);
+
+  async function onSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    setPending(true);
+    setError(undefined);
+    const result = await postJson<{ deviceToken: string }>("/api/auth/login", {
+      email: form.get("email"),
+      password: form.get("password"),
+      captchaToken,
+      ...(await deviceSignals()),
+    });
+
+    if (result.ok) {
+      await storeDeviceToken(result.deviceToken); // FR-11 mirror
       router.push("/");
-    } else if (result && "locked" in result) {
-      router.push("/locked");
+      router.refresh();
+      return; // keep the button busy while navigating
     }
-    return result;
-  }, undefined);
-  const [method, setMethod] = useState<LoginMethod>("email");
-  const values = state && "values" in state ? state.values : undefined;
-  const error = state && "error" in state ? state.error : undefined;
-  const leaving = !!state && (state.ok || "locked" in state);
+    if (result.code === "ACCOUNT_LOCKED") return router.push("/locked");
+    if (result.code === "IP_BLOCKED") return router.push("/blocked");
+
+    setPending(false);
+    setError(result.error);
+    if (result.captcha) {
+      setNeedCaptcha(true);
+      setCaptchaToken("");
+      setCaptchaKey((k) => k + 1); // a used token can't be reused
+    }
+  }
 
   return (
-    <form action={action} className="space-y-5" noValidate>
-      <input type="hidden" name="method" value={method} />
-
-      <div role="radiogroup" aria-label="Log in with" className="grid grid-cols-2 gap-1 rounded-xl bg-subtle p-1">
-        {METHODS.map((m) => (
-          <button
-            key={m.value}
-            type="button"
-            role="radio"
-            aria-checked={method === m.value}
-            onClick={() => setMethod(m.value)}
-            className={`rounded-lg py-2 text-sm font-medium transition-colors ${
-              method === m.value
-                ? "bg-card text-foreground shadow-sm ring-1 ring-border"
-                : "text-muted hover:text-foreground"
-            }`}
-          >
-            {m.label}
-          </button>
-        ))}
-      </div>
-
+    <form onSubmit={onSubmit} className="space-y-5" noValidate>
       <FormAlert message={error} />
 
-      {method === "email" ? (
-        <Field id="email" label="Email address">
-          <input
-            key="email"
-            id="email"
-            name="email"
-            type="email"
-            autoComplete="email"
-            placeholder="you@example.com"
-            required
-            defaultValue={values?.email}
-            className={inputClass}
-          />
-        </Field>
-      ) : (
-        <Field id="phone" label="Phone number">
-          <PhoneInput defaultDialCode={values?.dialCode} defaultNumber={values?.phone} />
-        </Field>
-      )}
+      <Field id="email" label="Email or username">
+        <input
+          id="email"
+          name="email"
+          type="text"
+          autoComplete="username"
+          autoCapitalize="none"
+          spellCheck={false}
+          placeholder="you@example.com"
+          required
+          className={inputClass}
+        />
+      </Field>
 
-      <Field id="password" label="Password">
+      <Field
+        id="password"
+        label="Password"
+        hint={
+          <Link href="/forgot-password" className="font-medium text-foreground underline-offset-2 hover:underline">
+            Forgot password?
+          </Link>
+        }
+      >
         <PasswordInput id="password" name="password" autoComplete="current-password" placeholder="Your password" />
       </Field>
 
+      {needCaptcha && <Captcha key={captchaKey} config={captcha} onToken={setCaptchaToken} />}
+
       <DeviceWarning />
 
-      <SubmitButton pending={pending || leaving}>{pending || leaving ? "Logging in…" : "Log in"}</SubmitButton>
+      <SubmitButton pending={pending}>{pending ? "Logging in…" : "Log in"}</SubmitButton>
     </form>
   );
 }

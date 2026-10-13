@@ -1,13 +1,13 @@
 import Link from "next/link";
-import { logout } from "@/app/actions/auth";
-import { getSessionStatus } from "@/lib/session";
+import { getCurrentSession, getEndedNotice } from "@/lib/session";
 import { EndedNotice } from "./ended-notice";
 import { SessionWatcher } from "./session-watcher";
 
 export async function UserMenu() {
-  const { session: user, ended } = await getSessionStatus();
+  const user = await getCurrentSession();
 
   if (!user) {
+    const ended = await getEndedNotice();
     return (
       <div className="flex items-center gap-1.5 sm:gap-2">
         {ended && <EndedNotice reason={ended} />}
@@ -18,10 +18,10 @@ export async function UserMenu() {
           Log in
         </Link>
         <Link
-          href="/signup"
+          href="/request-access"
           className="rounded-full bg-foreground px-4 py-2 text-sm font-medium text-background transition-opacity hover:opacity-85"
         >
-          Sign up
+          Request access
         </Link>
       </div>
     );
@@ -48,7 +48,8 @@ export async function UserMenu() {
         </span>
         <span className="hidden max-w-32 truncate font-medium sm:inline">Hi, {firstName}</span>
       </span>
-      <form action={logout}>
+      {/* Plain form POST: works without JavaScript; the route redirects back home. */}
+      <form action="/api/auth/logout" method="post">
         <button
           type="submit"
           className="rounded-full border border-border px-3.5 py-1.5 text-sm font-medium text-foreground/80 transition-colors hover:bg-subtle hover:text-foreground"

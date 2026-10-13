@@ -1,13 +1,29 @@
 "use client";
 
-import { useActionState } from "react";
-import { requestUnlock } from "@/app/actions/auth";
+import { useState, type FormEvent } from "react";
 import { Field, FormAlert, SubmitButton, inputClass } from "@/components/form";
+import { postJson } from "@/lib/api-client";
 
+/** FR-34: "Request unlock" on the locked page; creates a ticket in the admin queue. */
 export function UnlockRequestForm() {
-  const [state, action, pending] = useActionState(requestUnlock, undefined);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string>();
+  const [fields, setFields] = useState<Record<string, string | string[] | undefined>>({});
+  const [done, setDone] = useState(false);
 
-  if (state?.done) {
+  async function onSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const f = new FormData(e.currentTarget);
+    setPending(true);
+    setError(undefined);
+    const r = await postJson("/api/auth/unlock-request", { email: f.get("email"), message: f.get("message") });
+    setPending(false);
+    if (r.ok) return setDone(true);
+    setError(r.error);
+    setFields(r.fields ?? {});
+  }
+
+  if (done) {
     return (
       <p role="status" className="mt-4 rounded-xl bg-mint-soft p-4 text-sm">
         ✅ Thanks. If this account is locked, your request is now with our admins. We&apos;ll email you once it&apos;s
@@ -17,20 +33,12 @@ export function UnlockRequestForm() {
   }
 
   return (
-    <form action={action} className="mt-5 space-y-4" noValidate>
-      <FormAlert message={state && !state.done ? state.error : undefined} />
-      <Field id="unlock-email" label="Account email">
-        <input
-          id="unlock-email"
-          name="email"
-          type="email"
-          autoComplete="email"
-          placeholder="you@example.com"
-          required
-          className={inputClass}
-        />
+    <form onSubmit={onSubmit} className="mt-5 space-y-4" noValidate>
+      <FormAlert message={error} />
+      <Field id="unlock-email" label="Account email" error={fields.email}>
+        <input id="unlock-email" name="email" type="email" autoComplete="email" placeholder="you@example.com" required className={inputClass} />
       </Field>
-      <Field id="unlock-message" label="What happened?">
+      <Field id="unlock-message" label="What happened?" error={fields.message}>
         <textarea
           id="unlock-message"
           name="message"

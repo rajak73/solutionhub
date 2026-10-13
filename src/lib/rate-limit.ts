@@ -1,51 +1,50 @@
 import "server-only";
-import { db } from "./db";
+import { config } from "./config";
+import { redis } from "./redis";
 
-// FR-50: 5 failures per account and 20 per IP within 15 minutes, then a temporary block.
-const WINDOW_MS = 15 * 60 * 1000;
-const ACCOUNT_LIMIT = 5;
-const IP_LIMIT = 20;
-
-function count(key: string, since: number) {
-  return (
-    db.prepare("SELECT COUNT(*) AS n FROM auth_failures WHERE key = ? AND created_at > ?").get(key, since) as {
-      n: number;
-    }
-  ).n;
+/** Fixed-window counter: increments and returns the new count. */
+export async function hit(key: string, windowMs: number): Promise<number> {
+  const k = `rl:${key}`;
+  const [[, count]] = (await redis.multi().incr(k).pexpire(k, windowMs, "NX").exec()) as [[null, number]];
+  return count;
 }
 
-/** Minutes until the caller may try again, or 0 if not limited. */
-export function rateLimitWait(ip: string, userId: number | null): number {
-  const now = Date.now();
-  const since = now - WINDOW_MS;
-  const keys: [string, number][] = [[`ip:${ip}`, IP_LIMIT]];
-  if (userId !== null) keys.push([`acct:${userId}`, ACCOUNT_LIMIT]);
+export async function count(key: string): Promise<number> {
+  return Number((await redis.get(`rl:${key}`)) ?? 0);
+}
 
-  let waitMs = 0;
-  for (const [key, limit] of keys) {
-    if (count(key, since) >= limit) {
-      // The block lifts when the oldest failure in the window ages out.
-      const oldest = db
-        .prepare(
-          "SELECT created_at FROM auth_failures WHERE key = ? AND created_at > ? ORDER BY created_at DESC LIMIT 1 OFFSET ?",
-        )
-        .get(key, since, limit - 1) as { created_at: number };
-      waitMs = Math.max(waitMs, oldest.created_at + WINDOW_MS - now);
-    }
+/** Milliseconds until the window for this key resets (0 if no window). */
+export async function ttl(key: string): Promise<number> {
+  return Math.max(0, await redis.pttl(`rl:${key}`));
+}
+
+export async function reset(key: string) {
+  await redis.del(`rl:${key}`);
+}
+
+// ---------- FR-50: login failures → CAPTCHA → temporary block ----------
+
+export type LoginGate = { state: "ok" } | { state: "captcha" } | { state: "blocked"; minutes: number };
+
+export async function loginGate(ip: string, userId: number | null): Promise<LoginGate> {
+  const { rl } = config;
+  const ipFails = await count(`login-fail:ip:${ip}`);
+  const acctFails = userId === null ? 0 : await count(`login-fail:acct:${userId}`);
+
+  if (ipFails >= rl.ipBlock || acctFails >= rl.accountBlock) {
+    const waits = [await ttl(`login-fail:ip:${ip}`)];
+    if (userId !== null && acctFails >= rl.accountBlock) waits.push(await ttl(`login-fail:acct:${userId}`));
+    return { state: "blocked", minutes: Math.max(1, Math.ceil(Math.max(...waits) / 60_000)) };
   }
-  return waitMs > 0 ? Math.max(1, Math.ceil(waitMs / 60000)) : 0;
+  if (ipFails >= rl.ipCaptcha || acctFails >= rl.accountCaptcha) return { state: "captcha" };
+  return { state: "ok" };
 }
 
-export function recordFailure(ip: string, userId: number | null) {
-  const now = Date.now();
-  const insert = db.prepare("INSERT INTO auth_failures (key, created_at) VALUES (?, ?)");
-  db.transaction(() => {
-    insert.run(`ip:${ip}`, now);
-    if (userId !== null) insert.run(`acct:${userId}`, now);
-    db.prepare("DELETE FROM auth_failures WHERE created_at < ?").run(now - WINDOW_MS);
-  })();
+export async function recordLoginFailure(ip: string, userId: number | null) {
+  await hit(`login-fail:ip:${ip}`, config.rl.windowMs);
+  if (userId !== null) await hit(`login-fail:acct:${userId}`, config.rl.windowMs);
 }
 
-export function clearAccountFailures(userId: number) {
-  db.prepare("DELETE FROM auth_failures WHERE key = ?").run(`acct:${userId}`);
+export async function clearLoginFailures(userId: number) {
+  await reset(`login-fail:acct:${userId}`);
 }

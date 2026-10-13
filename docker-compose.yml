@@ -1,0 +1,36 @@
+# Local Postgres + Redis for development and tests.
+# Host ports avoid the defaults (5432/6379) in case they're already in use.
+services:
+  postgres:
+    image: pgvector/pgvector:pg16 # Postgres 16 (already cached locally; pgvector unused)
+    environment:
+      POSTGRES_USER: sdal
+      POSTGRES_PASSWORD: sdal
+      POSTGRES_DB: sdal
+    ports:
+      - "54329:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sdal"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "63799:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:
+  redisdata:

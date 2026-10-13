@@ -11,7 +11,7 @@ export default function PrivacyPage() {
       <p className="mt-3 text-muted">How {SITE_NAME} protects accounts from sharing, and what data that uses.</p>
 
       <Section title="One account, one device">
-        Each account can be used from one browser only. The first browser you log in from becomes your registered
+        Each account can be used from one browser only. The browser you use to set your password becomes your registered
         device. Logging in from any other browser, device or private window locks the account until an admin reviews
         it.
       </Section>
@@ -27,7 +27,7 @@ export default function PrivacyPage() {
             time zone and language. We store only the hash, never the details themselves.
           </li>
           <li>
-            <strong>Your IP address and approximate location</strong> (city, country) when you sign up, log in or
+            <strong>Your IP address and approximate location</strong> (city, country) when you request access, log in or
             browse while logged in.
           </li>
         </ul>

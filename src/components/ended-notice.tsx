@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { dismissEndedNotice } from "@/app/actions/auth";
 import type { EndReason } from "@/lib/session";
 
 // NFR-10: say what happened and what to do next, without revealing detection rules.
@@ -28,9 +28,20 @@ const COPY: Partial<Record<EndReason, { title: string; body: string; cta?: { hre
     body: "Your registered device was reset by support. The next device you log in from becomes your device.",
     cta: { href: "/login", label: "Log in" },
   },
+  PASSWORD_RESET: {
+    title: "You were logged out",
+    body: "Your password was changed. Log in again from your registered browser.",
+    cta: { href: "/login", label: "Log in" },
+  },
+  REUSE: {
+    title: "You were logged out",
+    body: "We noticed something unusual with your session and ended it to protect your account. Log in again.",
+    cta: { href: "/login", label: "Log in" },
+  },
 };
 
 export function EndedNotice({ reason }: { reason: EndReason }) {
+  const router = useRouter();
   // false during server render, true in the browser
   const mounted = useSyncExternalStore(
     () => () => {},
@@ -61,14 +72,16 @@ export function EndedNotice({ reason }: { reason: EndReason }) {
               {copy.cta.label}
             </Link>
           )}
-          <form action={dismissEndedNotice}>
-            <button
-              type="submit"
-              className="rounded-full border border-border px-3.5 py-1.5 text-sm font-medium hover:bg-subtle"
-            >
-              Dismiss
-            </button>
-          </form>
+          <button
+            type="button"
+            onClick={() => {
+              document.cookie = "sdal_ended=; Max-Age=0; path=/";
+              router.refresh();
+            }}
+            className="rounded-full border border-border px-3.5 py-1.5 text-sm font-medium hover:bg-subtle"
+          >
+            Dismiss
+          </button>
         </div>
       </div>
     </div>,

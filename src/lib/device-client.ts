@@ -90,13 +90,8 @@ export async function collectFingerprint(): Promise<string> {
   return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** Adds the device signals to an auth form submission. */
-export async function withDeviceSignals(formData: FormData): Promise<FormData> {
-  const [fingerprint, deviceToken] = await Promise.all([
-    collectFingerprint().catch(() => ""),
-    readStoredDeviceToken(),
-  ]);
-  formData.set("fingerprint", fingerprint);
-  formData.set("deviceToken", deviceToken);
-  return formData;
+/** Device signals sent with login and set-password (FR-12). */
+export async function deviceSignals(): Promise<{ fingerprint: string; deviceToken: string }> {
+  const [fingerprint, deviceToken] = await Promise.all([collectFingerprint().catch(() => ""), readStoredDeviceToken()]);
+  return { fingerprint, deviceToken };
 }

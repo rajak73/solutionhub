@@ -1,132 +1,150 @@
 import "server-only";
-import { headers } from "next/headers";
 import { audit } from "./audit";
-import { db, type DeviceRow, type UserRow } from "./db";
-import { fingerprintHash, newDeviceToken, presentedDeviceToken, setDeviceCookie, sha256 } from "./device";
+import { tx, type DeviceRow, type UserRole } from "./db";
+import { deviceCookie, fingerprintHash, newDeviceToken } from "./device";
 import { cachedGeo } from "./ip-intel";
 import { sendEmail } from "./mailer";
-import { insertSession, revokeAllSessions, setSessionCookie } from "./session";
+import {
+  activateSession,
+  broadcastRevoked,
+  insertSession,
+  revokeUserSessions,
+  sessionCookies,
+  type CookieSpec,
+} from "./session";
 import { SITE_NAME } from "./site";
+import { sha256 } from "./tokens";
+
+export type DeviceContext = {
+  ip: string;
+  userAgent: string;
+  presentedToken: string | null; // cookie or IndexedDB copy
+  fingerprint: unknown; // client SHA-256 hex
+};
 
 export type BindResult =
-  | { ok: true; deviceToken: string }
+  | { ok: true; deviceToken: string; cookies: CookieSpec[]; bound: boolean }
   | { ok: false; reason: "LOCKED" | "BANNED" };
 
 /**
- * BRD 8.3 steps 5–11, run after the password (and network check) passed.
- * The device decision happens inside one IMMEDIATE transaction, which takes SQLite's
- * write lock: two simultaneous first logins can't both bind (AC-12).
+ * BRD §8.3 steps 5–11, run after the network check and a correct password.
+ * The user row is locked FOR UPDATE, so two simultaneous first logins are serialized:
+ * exactly one binds, the other then sees a bound device and locks the account (AC-12).
  */
 export async function bindOrLock(
-  user: Pick<UserRow, "id" | "email" | "name">,
-  ip: string,
-  formDeviceToken: string,
-  rawFingerprint: string,
+  user: { id: number; email: string; full_name: string },
+  ctx: DeviceContext,
 ): Promise<BindResult> {
-  const presented = await presentedDeviceToken(formDeviceToken);
-  const fpHash = fingerprintHash(rawFingerprint);
-  const userAgent = ((await headers()).get("user-agent") ?? "").slice(0, 400);
-  const geo = cachedGeo(ip);
-  const now = Date.now();
+  const fpHash = fingerprintHash(ctx.fingerprint);
+  const userAgent = ctx.userAgent.slice(0, 400);
+  const geo = await cachedGeo(ctx.ip);
 
   type Outcome =
-    | { kind: "ok"; deviceToken: string; sessionToken: string }
+    | { kind: "ok"; deviceToken: string; deviceId: number; sid: string; refreshToken: string; replaced: string[]; bound: boolean; name: string; role: UserRole }
     | { kind: "refused"; reason: "LOCKED" | "BANNED" }
-    | { kind: "locked"; lockId: number; revoked: number };
+    | { kind: "locked"; revoked: string[] };
 
-  const outcome = db
-    .transaction((): Outcome => {
-      // Step 5, re-read inside the lock: status may have changed since the password check.
-      const fresh = db.prepare("SELECT status FROM users WHERE id = ?").get(user.id) as { status: string };
-      if (fresh.status === "LOCKED" || fresh.status === "BANNED") {
-        return { kind: "refused", reason: fresh.status };
-      }
+  const outcome = await tx(async (client): Promise<Outcome> => {
+    // Step 6: row lock. Status is re-read under the lock (it may have changed since the password check).
+    const u = (
+      await client.query<{ status: string; full_name: string; role: UserRole }>(
+        "SELECT status, full_name, role FROM users WHERE id = $1 FOR UPDATE",
+        [user.id],
+      )
+    ).rows[0];
+    if (u.status === "LOCKED" || u.status === "BANNED") return { kind: "refused", reason: u.status };
 
-      const device = db.prepare("SELECT * FROM devices WHERE user_id = ?").get(user.id) as DeviceRow | undefined;
+    const device = (await client.query<DeviceRow>("SELECT * FROM devices WHERE user_id = $1", [user.id])).rows[0];
 
-      // Step 7: no bound device yet → this browser becomes it (FR-10).
-      if (!device) {
-        const token = presented ?? newDeviceToken(); // reuse this browser's token if it already has one
-        const { lastInsertRowid } = db
-          .prepare(
-            `INSERT INTO devices (user_id, token_hash, fingerprint_hash, user_agent, first_ip, bound_at, last_seen_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(user.id, sha256(token), fpHash, userAgent, ip, now, now);
-        audit("BIND", { userId: user.id, ip, details: { userAgent, geo } });
-        return { kind: "ok", deviceToken: token, sessionToken: insertSession(user.id, Number(lastInsertRowid), ip) };
-      }
-
-      // Step 8: the token matches the bound device (FR-12). Fingerprint drift is allowed but logged (FR-13).
-      if (presented && sha256(presented) === device.token_hash) {
-        if (device.fingerprint_hash !== fpHash) {
-          audit("FINGERPRINT_DRIFT", { userId: user.id, ip, details: { userAgent } });
-        }
-        db.prepare("UPDATE devices SET fingerprint_hash = ?, user_agent = ?, last_seen_at = ? WHERE id = ?").run(
-          fpHash,
-          userAgent,
-          now,
-          device.id,
-        );
-        return { kind: "ok", deviceToken: presented, sessionToken: insertSession(user.id, device.id, ip) };
-      }
-
-      // Step 9: correct password from a different device → lock (FR-20/22/25).
-      db.prepare("UPDATE users SET status = 'LOCKED', locked_at = ?, lock_reason = 'SECOND_DEVICE' WHERE id = ?").run(
-        now,
-        user.id,
+    // Step 7: no bound device → this browser becomes it (FR-10).
+    if (!device) {
+      const token = ctx.presentedToken ?? newDeviceToken(); // reuse this browser's token if it has one
+      const { rows } = await client.query<{ id: number }>(
+        `INSERT INTO devices (user_id, token_hash, fingerprint_hash, user_agent, first_ip)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+        [user.id, sha256(token), fpHash, userAgent, ctx.ip],
       );
-      const lastIp = (
-        db.prepare("SELECT ip FROM sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT 1").get(user.id) as
-          | { ip: string }
-          | undefined
-      )?.ip;
-      const { lastInsertRowid } = db
-        .prepare(
-          `INSERT INTO lock_events (user_id, bound_device_id, bound_user_agent, bound_fingerprint_hash, bound_ip,
-             attempt_fingerprint_hash, attempt_user_agent, attempt_ip, attempt_geo, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      await audit("BIND", { userId: user.id, ip: ctx.ip, client, details: { userAgent, geo } });
+      const s = await insertSession(client, user.id, rows[0].id, ctx.ip);
+      return { kind: "ok", deviceToken: token, deviceId: rows[0].id, ...s, bound: true, name: u.full_name, role: u.role };
+    }
+
+    // Step 8: token matches the bound device (FR-12). Fingerprint drift is accepted but logged (FR-13).
+    if (ctx.presentedToken && sha256(ctx.presentedToken) === device.token_hash) {
+      if (device.fingerprint_hash !== fpHash) {
+        await audit("FINGERPRINT_DRIFT", { userId: user.id, ip: ctx.ip, client, details: { userAgent } });
+      }
+      await client.query(
+        "UPDATE devices SET fingerprint_hash = $2, user_agent = $3, last_seen_at = now() WHERE id = $1",
+        [device.id, fpHash, userAgent],
+      );
+      const s = await insertSession(client, user.id, device.id, ctx.ip);
+      return { kind: "ok", deviceToken: ctx.presentedToken, deviceId: device.id, ...s, bound: false, name: u.full_name, role: u.role };
+    }
+
+    // Step 9: correct password from another device → lock (FR-20, FR-22, FR-25).
+    await client.query(
+      "UPDATE users SET status = 'LOCKED', locked_at = now(), lock_reason = 'SECOND_DEVICE' WHERE id = $1",
+      [user.id],
+    );
+    const lastIp =
+      (
+        await client.query<{ ip: string }>(
+          "SELECT ip FROM sessions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1",
+          [user.id],
         )
-        .run(
-          user.id,
-          device.id,
-          device.user_agent,
-          device.fingerprint_hash,
-          lastIp ?? device.first_ip,
-          fpHash,
-          userAgent,
-          ip,
-          geo,
-          now,
-        );
-      const revoked = revokeAllSessions(user.id, "LOCKED");
-      audit("SECOND_DEVICE", { userId: user.id, ip, details: { userAgent, geo, tokenPresented: !!presented } });
-      audit("LOCK", { userId: user.id, ip, details: { lockEventId: Number(lastInsertRowid) } });
-      if (revoked > 0) audit("FORCE_LOGOUT", { userId: user.id, ip, details: { sessions: revoked } });
-      return { kind: "locked", lockId: Number(lastInsertRowid), revoked };
-    })
-    .immediate();
+      ).rows[0]?.ip ?? device.first_ip;
+    const { rows } = await client.query<{ id: number }>(
+      `INSERT INTO lock_events (user_id, bound_device_id, bound_user_agent, bound_fingerprint_hash, bound_ip,
+         attempt_fingerprint_hash, attempt_user_agent, attempt_ip, attempt_geo)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+      [user.id, device.id, device.user_agent, device.fingerprint_hash, lastIp, fpHash, userAgent, ctx.ip, geo],
+    );
+    const revoked = await revokeUserSessions(client, user.id, "LOCKED");
+    await audit("SECOND_DEVICE", {
+      userId: user.id,
+      ip: ctx.ip,
+      client,
+      details: { userAgent, geo, tokenPresented: !!ctx.presentedToken },
+    });
+    await audit("LOCK", { userId: user.id, ip: ctx.ip, client, details: { lockEventId: rows[0].id } });
+    if (revoked.length) {
+      await audit("FORCE_LOGOUT", { userId: user.id, ip: ctx.ip, client, details: { sessions: revoked.length } });
+    }
+    return { kind: "locked", revoked };
+  });
 
   if (outcome.kind === "refused") return { ok: false, reason: outcome.reason };
 
   if (outcome.kind === "locked") {
-    sendEmail(
+    await broadcastRevoked(outcome.revoked, "LOCKED"); // force_logout within seconds (FR-23)
+    await sendEmail(
       user.email,
       `Your ${SITE_NAME} account has been locked`,
       [
-        `Hi ${user.name},`,
+        `Hi ${user.full_name},`,
         "",
-        `Someone logged in to your ${SITE_NAME} account from a device that is not your registered device, ` +
+        `Someone logged in to your ${SITE_NAME} account from a device that isn't your registered device, ` +
           "so we locked the account and logged out every session to protect it.",
         "",
-        "Each account can be used on only one device. If this was you, or you need to change your device, " +
-          "request an unlock from the locked-account page or contact support. An admin will review it.",
+        "Each account works on only one device. To get it unlocked, open the locked-account page on the website " +
+          "and send an unlock request, or contact support. An admin will review it.",
       ].join("\n"),
+      "LOCK",
     );
     return { ok: false, reason: "LOCKED" };
   }
 
-  await setSessionCookie(outcome.sessionToken);
-  await setDeviceCookie(outcome.deviceToken); // also restores it if only the IndexedDB copy survived
-  return { ok: true, deviceToken: outcome.deviceToken };
+  await broadcastRevoked(outcome.replaced, "REPLACED");
+  const tokens = await activateSession(
+    { sid: outcome.sid, uid: user.id, did: outcome.deviceId, name: outcome.name, email: user.email, role: outcome.role },
+    outcome.refreshToken,
+    ctx.ip,
+  );
+  return {
+    ok: true,
+    deviceToken: outcome.deviceToken,
+    bound: outcome.bound,
+    cookies: [...sessionCookies(tokens), deviceCookie(outcome.deviceToken)],
+  };
 }

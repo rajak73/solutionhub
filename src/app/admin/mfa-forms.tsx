@@ -1,11 +1,11 @@
 "use client";
 
 import { useActionState } from "react";
-import { enableAdminTotp, verifyAdminTotp } from "@/app/actions/admin";
+import { verifyTotp } from "@/app/actions/admin";
 import { FormAlert, SubmitButton, inputClass } from "@/components/form";
 
 export function TotpCodeForm({ mode }: { mode: "setup" | "verify" }) {
-  const [state, action, pending] = useActionState(mode === "setup" ? enableAdminTotp : verifyAdminTotp, undefined);
+  const [state, action, pending] = useActionState(verifyTotp, undefined);
   return (
     <form action={action} className="space-y-4">
       <FormAlert message={state && !state.ok ? state.error : undefined} />

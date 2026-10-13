@@ -23,8 +23,8 @@ export function Footer() {
             <Link href="/login" className="hover:text-foreground">
               Log in
             </Link>
-            <Link href="/signup" className="hover:text-foreground">
-              Sign up
+            <Link href="/request-access" className="hover:text-foreground">
+              Request access
             </Link>
           </nav>
           <p>

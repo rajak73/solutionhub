@@ -1,39 +1,34 @@
 import "server-only";
-import { db } from "./db";
-import { getSessionStatus, type SessionInfo } from "./session";
-
-const MFA_VALID_MS = 12 * 60 * 60 * 1000; // admins re-enter their 2FA code every 12 hours
-const ACTION_LIMIT_PER_MIN = 30; // NFR-03: admin actions are rate limited
+import { config } from "./config";
+import { hit } from "./rate-limit";
+import { ServiceError } from "./errors";
+import { getCurrentSession, type CurrentSession } from "./session";
 
 export type AdminGate =
   | { state: "anonymous" }
   | { state: "forbidden" }
-  | { state: "needs-setup"; admin: SessionInfo }
-  | { state: "needs-mfa"; admin: SessionInfo }
-  | { state: "ok"; admin: SessionInfo };
+  | { state: "needs-setup"; admin: CurrentSession }
+  | { state: "needs-mfa"; admin: CurrentSession }
+  | { state: "ok"; admin: CurrentSession };
 
-/** NFR-03: admin role plus a 2FA check in this session. */
+/** NFR-03: admin role plus a 2FA check within this session. */
 export async function getAdminGate(): Promise<AdminGate> {
-  const { session } = await getSessionStatus();
-  if (!session) return { state: "anonymous" };
-  if (session.role !== "ADMIN") return { state: "forbidden" };
-  if (!session.totpEnabled) return { state: "needs-setup", admin: session };
-  if (!session.mfaAt || Date.now() - session.mfaAt > MFA_VALID_MS) return { state: "needs-mfa", admin: session };
-  return { state: "ok", admin: session };
+  const s = await getCurrentSession();
+  if (!s) return { state: "anonymous" };
+  if (s.role !== "ADMIN") return { state: "forbidden" };
+  if (!s.totpEnabled) return { state: "needs-setup", admin: s };
+  if (!s.mfaAt || Date.now() - s.mfaAt.getTime() > config.admin.mfaValidMs) return { state: "needs-mfa", admin: s };
+  return { state: "ok", admin: s };
 }
 
-/** For admin server actions: re-checks everything and enforces the action rate limit. */
-export async function requireAdmin(): Promise<SessionInfo> {
+/** For admin actions and admin API routes: full gate + rate limit on changes (NFR-03). */
+export async function requireAdmin({ isAction = true } = {}): Promise<CurrentSession> {
   const gate = await getAdminGate();
-  if (gate.state !== "ok") throw new Error("Not authorized");
-  const key = `admin:${gate.admin.id}`;
-  const now = Date.now();
-  const recent = (
-    db.prepare("SELECT COUNT(*) AS n FROM auth_failures WHERE key = ? AND created_at > ?").get(key, now - 60_000) as {
-      n: number;
-    }
-  ).n;
-  if (recent >= ACTION_LIMIT_PER_MIN) throw new Error("Too many admin actions. Wait a minute.");
-  db.prepare("INSERT INTO auth_failures (key, created_at) VALUES (?, ?)").run(key, now);
+  if (gate.state === "anonymous") throw new ServiceError(401, "UNAUTHENTICATED", "Log in first.");
+  if (gate.state === "forbidden") throw new ServiceError(403, "FORBIDDEN", "Admins only.");
+  if (gate.state !== "ok") throw new ServiceError(403, "MFA_REQUIRED", "Complete two-factor authentication first.");
+  if (isAction && (await hit(`admin-actions:${gate.admin.uid}`, 60_000)) > config.admin.actionsPerMin) {
+    throw new ServiceError(429, "RATE_LIMITED", "Too many admin actions. Wait a minute.");
+  }
   return gate.admin;
 }

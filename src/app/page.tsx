@@ -61,10 +61,10 @@ function Hero() {
 
           <div className="mt-9 flex flex-col gap-3 sm:flex-row">
             <Link
-              href="/signup"
+              href="/request-access"
               className="group inline-flex items-center justify-center gap-2 rounded-2xl border-2 border-foreground bg-gold-bright px-6 py-3.5 text-base font-semibold text-[#17150f] shadow-[4px_4px_0_var(--foreground)] transition-all hover:translate-x-[2px] hover:translate-y-[2px] hover:shadow-[2px_2px_0_var(--foreground)]"
             >
-              Start for free
+              Request access
               <span aria-hidden="true" className="transition-transform group-hover:translate-x-1">
                 →
               </span>
@@ -309,7 +309,7 @@ const REASONS = [
   {
     emoji: "📱",
     title: "Your own account",
-    body: "Sign up with email and phone, and come back to your problems anytime, on any device.",
+    body: "Accounts are set up by our team and work on your one registered device, so your access stays yours.",
     className: "bg-pink-soft md:col-span-2",
   },
 ];
@@ -371,20 +371,20 @@ function FinalCta() {
             Ready to stop guessing?
           </h2>
           <p className="relative mx-auto mt-5 max-w-lg text-lg text-[#17150f]/75">
-            Join free and get every problem with its explanation and golden solution.
+            Request access and get every problem with its explanation and golden solution.
           </p>
           <div className="relative mt-9 flex flex-col justify-center gap-3 sm:flex-row">
             <Link
-              href="/signup"
+              href="/request-access"
               className="inline-flex items-center justify-center rounded-2xl border-2 border-[#17150f] bg-[#17150f] px-7 py-3.5 text-base font-semibold text-white shadow-[4px_4px_0_rgba(23,21,15,0.35)] transition-transform hover:-translate-y-0.5"
             >
-              Create my free account
+              Request access
             </Link>
             <Link
               href="/login"
               className="inline-flex items-center justify-center rounded-2xl border-2 border-[#17150f] bg-white/40 px-7 py-3.5 text-base font-semibold transition-colors hover:bg-white/60"
             >
-              I already have one
+              Log in
             </Link>
           </div>
         </div>

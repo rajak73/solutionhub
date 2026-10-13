@@ -5,15 +5,31 @@ import QRCode from "qrcode";
 import { Suspense } from "react";
 import {
   addIpRule,
+  approveRequest,
+  createAccount,
+  rejectRequest,
   removeIpRule,
+  resendSetup,
   resetUserDevice,
   resolveLock,
   unlockUser,
 } from "@/app/actions/admin";
+import { PhoneInput } from "@/components/form";
 import { getAdminGate } from "@/lib/admin";
-import { db } from "@/lib/db";
-import { SITE_NAME } from "@/lib/site";
-import { newTotpSecret, totpUri } from "@/lib/totp";
+import {
+  auditEvents,
+  listAccessRequests,
+  listAudit,
+  listIpRules,
+  listLocks,
+  listOutbox,
+  listUnlockRequests,
+  listUsers,
+  overviewMetrics,
+} from "@/lib/admin-queries";
+import { ensureTotpSecret } from "@/lib/admin-service";
+import { config } from "@/lib/config";
+import { totpUri } from "@/lib/totp";
 import { describeUserAgent } from "@/lib/ua";
 import { ActionForm } from "./action-form";
 import { TotpCodeForm } from "./mfa-forms";
@@ -22,6 +38,8 @@ export const metadata: Metadata = { title: "Admin" };
 
 const TABS = [
   { id: "overview", label: "Overview" },
+  { id: "requests", label: "Access requests" },
+  { id: "create", label: "Add account" },
   { id: "locks", label: "Locked accounts" },
   { id: "users", label: "Users" },
   { id: "ip", label: "IP rules" },
@@ -48,7 +66,7 @@ async function AdminContent({ searchParams }: { searchParams: Promise<Search> })
   if (gate.state === "forbidden") {
     return <Centered title="Admins only" body="Your account doesn't have access to this page." />;
   }
-  if (gate.state === "needs-setup") return <TotpSetup userId={gate.admin.id} email={gate.admin.email} />;
+  if (gate.state === "needs-setup") return <TotpSetup userId={gate.admin.uid} email={gate.admin.email} />;
   if (gate.state === "needs-mfa") {
     return (
       <Centered title="Confirm it's you" body="Enter the code from your authenticator app to open the admin panel.">
@@ -59,14 +77,15 @@ async function AdminContent({ searchParams }: { searchParams: Promise<Search> })
 
   const sp = await searchParams;
   const tab: TabId = TABS.some((t) => t.id === sp.tab) ? (sp.tab as TabId) : "overview";
-  const openLocks = (db.prepare("SELECT COUNT(*) n FROM lock_events WHERE resolved_at IS NULL").get() as { n: number }).n;
+  const m = await overviewMetrics();
+  const badges: Partial<Record<TabId, number>> = { requests: m.pending_requests, locks: m.open_locks };
 
   return (
     <>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-sm font-semibold text-violet">Admin panel</p>
-          <h1 className="mt-1 text-3xl font-bold tracking-tight">Account protection</h1>
+          <h1 className="mt-1 text-3xl font-bold tracking-tight">Accounts &amp; protection</h1>
         </div>
         <p className="text-sm text-muted">Signed in as {gate.admin.email} · 2FA verified</p>
       </div>
@@ -82,17 +101,17 @@ async function AdminContent({ searchParams }: { searchParams: Promise<Search> })
             }`}
           >
             {t.label}
-            {t.id === "locks" && openLocks > 0 && (
-              <span className="ml-1.5 rounded-full bg-danger px-1.5 py-0.5 text-[11px] font-bold text-white">
-                {openLocks}
-              </span>
+            {!!badges[t.id] && (
+              <span className="ml-1.5 rounded-full bg-danger px-1.5 py-0.5 text-[11px] font-bold text-white">{badges[t.id]}</span>
             )}
           </Link>
         ))}
       </nav>
 
       <div className="mt-8">
-        {tab === "overview" && <Overview />}
+        {tab === "overview" && <Overview m={m} />}
+        {tab === "requests" && <Requests />}
+        {tab === "create" && <CreateAccount />}
         {tab === "locks" && <Locks />}
         {tab === "users" && <Users q={sp.q ?? ""} />}
         {tab === "ip" && <IpRules />}
@@ -103,20 +122,11 @@ async function AdminContent({ searchParams }: { searchParams: Promise<Search> })
   );
 }
 
-// ---------- 2FA setup ----------
+// ---------- 2FA setup (NFR-03) ----------
 
 async function TotpSetup({ userId, email }: { userId: number; email: string }) {
-  let { totp_secret: secret } = db.prepare("SELECT totp_secret FROM users WHERE id = ?").get(userId) as {
-    totp_secret: string | null;
-  };
-  if (!secret) {
-    secret = newTotpSecret();
-    db.prepare("UPDATE users SET totp_secret = ? WHERE id = ? AND totp_secret IS NULL").run(secret, userId);
-    secret = (db.prepare("SELECT totp_secret FROM users WHERE id = ?").get(userId) as { totp_secret: string })
-      .totp_secret;
-  }
-  const qr = await QRCode.toDataURL(totpUri(secret, email, SITE_NAME), { margin: 1, width: 220 });
-
+  const secret = await ensureTotpSecret(userId);
+  const qr = await QRCode.toDataURL(totpUri(secret, email, config.admin.issuer), { margin: 1, width: 220 });
   return (
     <Centered
       title="Set up two-factor authentication"
@@ -136,67 +146,37 @@ async function TotpSetup({ userId, email }: { userId: number; email: string }) {
 
 // ---------- overview (NFR-12) ----------
 
-const DAY = 24 * 60 * 60 * 1000;
-
-function countEvents(event: string, since: number, until = Date.now()) {
-  return (
-    db
-      .prepare("SELECT COUNT(*) n FROM audit_log WHERE event = ? AND created_at > ? AND created_at <= ?")
-      .get(event, since, until) as { n: number }
-  ).n;
-}
-
-function getOverviewStats() {
-  const now = Date.now();
-  const since = now - DAY;
+function Overview({ m }: { m: Awaited<ReturnType<typeof overviewMetrics>> }) {
   const stats = [
-    { label: "Logins", value: countEvents("LOGIN_OK", since), tone: "bg-mint-soft" },
-    { label: "New device binds", value: countEvents("BIND", since), tone: "bg-sky-soft" },
-    { label: "Accounts locked", value: countEvents("LOCK", since), tone: "bg-pink-soft" },
-    { label: "Network blocks", value: countEvents("IP_BLOCKED", since), tone: "bg-violet-soft" },
-    { label: "Failed logins", value: countEvents("LOGIN_FAIL", since), tone: "bg-gold-soft" },
-    { label: "Unlock requests", value: countEvents("UNLOCK_REQUEST", since), tone: "bg-subtle" },
+    { label: "Logins", value: m.logins, tone: "bg-mint-soft" },
+    { label: "New device binds", value: m.binds, tone: "bg-sky-soft" },
+    { label: "Accounts locked", value: m.locks, tone: "bg-pink-soft" },
+    { label: "Network blocks", value: m.ip_blocks, tone: "bg-violet-soft" },
+    { label: "Failed logins", value: m.login_fails, tone: "bg-gold-soft" },
+    { label: "Access requests", value: m.requests, tone: "bg-subtle" },
   ];
-
-  // Alert when today's locks exceed 3x the daily average of the previous 7 days.
-  const locksToday = stats[2].value;
-  const prevWeek = countEvents("LOCK", now - 8 * DAY, since);
-  const dailyAvg = prevWeek / 7;
-  const spike = locksToday >= 3 && locksToday > 3 * dailyAvg;
-
-  const providerDown = (
-    db
-      .prepare(
-        "SELECT COUNT(*) n FROM audit_log WHERE event = 'IP_BLOCKED' AND created_at > ? AND details LIKE '%provider unavailable%'",
-      )
-      .get(now - 60 * 60 * 1000) as { n: number }
-  ).n;
-
-  const totals = db
-    .prepare(
-      "SELECT COUNT(*) total, SUM(status = 'LOCKED') locked, SUM(status = 'BANNED') banned FROM users",
-    )
-    .get() as { total: number; locked: number | null; banned: number | null };
-
-  return { stats, spike, locksToday, dailyAvg, providerDown, totals };
-}
-
-function Overview() {
-  const { stats, spike, locksToday, dailyAvg, providerDown, totals } = getOverviewStats();
   return (
     <div className="space-y-6">
-      {spike && (
+      {m.lockSpike && (
         <Alert tone="danger">
-          🚨 Lock spike: {locksToday} accounts locked in the last 24 h, more than 3× the recent daily average (
-          {dailyAvg.toFixed(1)}). Check for false positives.
+          🚨 Lock spike: {m.locks} accounts locked in the last 24 h, more than 3× the recent daily average (
+          {m.dailyAvg.toFixed(1)}). Check for false positives.
         </Alert>
       )}
-      {providerDown > 0 && (
+      {m.provider.errorsLastHour > 0 && (
         <Alert tone="gold">
-          ⚠️ The IP provider was unreachable {providerDown} time(s) in the last hour. Unknown IPs were refused
-          (fail-closed).
+          ⚠️ The IP provider failed {m.provider.errorsLastHour} time(s) in the last hour.{" "}
+          {config.ip.failClosed ? "Unknown IPs were refused (fail-closed)." : "Unknown IPs were let through (fail-open)."}
         </Alert>
       )}
+      <div className="flex flex-wrap gap-3">
+        <Link href="/admin?tab=requests" className="rounded-xl border-2 border-foreground bg-card px-4 py-2 text-sm font-semibold">
+          📥 {m.pending_requests} pending request{m.pending_requests === 1 ? "" : "s"}
+        </Link>
+        <Link href="/admin?tab=locks" className="rounded-xl border-2 border-foreground bg-card px-4 py-2 text-sm font-semibold">
+          🔒 {m.open_locks} open lock{m.open_locks === 1 ? "" : "s"}
+        </Link>
+      </div>
       <p className="text-sm text-muted">Last 24 hours</p>
       <div className="grid grid-cols-2 gap-4 md:grid-cols-3">
         {stats.map((s) => (
@@ -207,46 +187,124 @@ function Overview() {
         ))}
       </div>
       <p className="text-sm text-muted">
-        {totals.total} accounts · {totals.locked ?? 0} locked · {totals.banned ?? 0} banned
+        {m.users} accounts · {m.locked} locked · {m.banned} banned · IP provider <strong>{m.provider.name}</strong>
+        {m.provider.p95LatencyMs !== null && <> · p95 lookup {m.provider.p95LatencyMs} ms ({m.provider.samples} samples)</>}
       </p>
     </div>
   );
 }
 
+// ---------- access requests (FR-64/65) ----------
+
+async function Requests() {
+  const pending = await listAccessRequests("PENDING");
+  const reviewed = await listAccessRequests("REVIEWED", 20);
+  return (
+    <div className="space-y-10">
+      <section>
+        <h2 className="text-xl font-bold">Pending ({pending.length})</h2>
+        {pending.length === 0 && <Empty>No pending requests.</Empty>}
+        <div className="mt-4 space-y-5">
+          {pending.map((r) => (
+            <article key={r.id} className="rounded-2xl border-2 border-foreground bg-card p-5 sm:p-6">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p className="text-lg font-semibold">{r.full_name}</p>
+                  <p className="text-sm text-muted">
+                    {r.email} <span className="text-mint">✓ verified</span> · {r.phone}
+                    {r.phone_verified_at && <span className="text-mint"> ✓</span>}
+                  </p>
+                </div>
+                <p className="text-sm text-muted">Requested {fmt(r.created_at)}</p>
+              </div>
+              {(r.organisation || r.reason) && (
+                <dl className="mt-4 grid gap-2 rounded-xl bg-subtle p-4 text-sm sm:grid-cols-[8rem_1fr]">
+                  {r.organisation && (
+                    <>
+                      <dt className="text-muted">Organisation</dt>
+                      <dd>{r.organisation}</dd>
+                    </>
+                  )}
+                  {r.reason && (
+                    <>
+                      <dt className="text-muted">Reason</dt>
+                      <dd className="whitespace-pre-wrap">{r.reason}</dd>
+                    </>
+                  )}
+                </dl>
+              )}
+              <p className="mt-3 text-xs text-muted">From IP {r.ip}</p>
+              <div className="mt-4 grid gap-3 md:grid-cols-2">
+                <ActionForm action={approveRequest} submitLabel="Approve" tone="mint" notePlaceholder="Note, e.g. verified student">
+                  <input type="hidden" name="requestId" value={r.id} />
+                </ActionForm>
+                <ActionForm action={rejectRequest} submitLabel="Reject" tone="danger" notePlaceholder="Reason for rejecting">
+                  <input type="hidden" name="requestId" value={r.id} />
+                  <label className="flex items-center gap-2 text-xs text-muted">
+                    <input type="checkbox" name="notify" defaultChecked /> Email the requester
+                  </label>
+                </ActionForm>
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+      <section>
+        <h2 className="text-xl font-bold">Recently reviewed</h2>
+        {reviewed.length === 0 ? (
+          <Empty>Nothing reviewed yet.</Empty>
+        ) : (
+          <Table
+            head={["Name", "Email", "Decision", "By", "When", "Note"]}
+            rows={reviewed.map((r) => [r.full_name, r.email, r.status, r.reviewer ?? "", r.reviewed_at ? fmt(r.reviewed_at) : "", r.note ?? ""])}
+          />
+        )}
+      </section>
+    </div>
+  );
+}
+
+// ---------- direct create (FR-66) ----------
+
+function CreateAccount() {
+  const input = "w-full rounded-lg border border-border bg-background px-3 py-2 text-sm outline-none focus:border-gold";
+  return (
+    <section className="max-w-xl rounded-2xl border border-border bg-card p-6">
+      <h2 className="text-lg font-semibold">Create an account</h2>
+      <p className="mt-1 text-sm text-muted">
+        The person gets a one-time link (valid {config.setPasswordTtlMs / 3_600_000} h) to set their own password. You never see or set
+        it.
+      </p>
+      <ActionForm action={createAccount} submitLabel="Create account" className="mt-5" notePlaceholder="Reason, e.g. new batch student">
+        <div className="space-y-3">
+          <label className="block text-sm font-medium">
+            Full name
+            <input name="fullName" required className={`mt-1 ${input}`} />
+          </label>
+          <label className="block text-sm font-medium">
+            Email
+            <input name="email" type="email" required className={`mt-1 ${input}`} />
+          </label>
+          <div className="text-sm font-medium">
+            Mobile
+            <div className="mt-1">
+              <PhoneInput />
+            </div>
+          </div>
+          <label className="block text-sm font-medium">
+            Username <span className="font-normal text-muted">(optional, can be used to log in)</span>
+            <input name="username" pattern="[a-z0-9][a-z0-9._\-]{2,29}" className={`mt-1 ${input}`} />
+          </label>
+        </div>
+      </ActionForm>
+    </section>
+  );
+}
+
 // ---------- locks (FR-30/31) ----------
 
-type LockRow = {
-  id: number;
-  user_id: number;
-  name: string;
-  email: string;
-  phone: string;
-  status: string;
-  created_at: number;
-  bound_user_agent: string | null;
-  bound_fingerprint_hash: string | null;
-  bound_ip: string | null;
-  attempt_user_agent: string;
-  attempt_fingerprint_hash: string;
-  attempt_ip: string;
-  attempt_geo: string;
-  resolution: string | null;
-  resolved_at: number | null;
-  note: string | null;
-  resolver: string | null;
-};
-
-function Locks() {
-  const select = `SELECT l.*, u.name, u.email, u.phone, u.status, r.email AS resolver
-                    FROM lock_events l JOIN users u ON u.id = l.user_id LEFT JOIN users r ON r.id = l.resolved_by`;
-  const open = db.prepare(`${select} WHERE l.resolved_at IS NULL ORDER BY l.created_at DESC`).all() as LockRow[];
-  const resolved = db
-    .prepare(`${select} WHERE l.resolved_at IS NOT NULL ORDER BY l.resolved_at DESC LIMIT 20`)
-    .all() as LockRow[];
-  const requests = db
-    .prepare("SELECT user_id, message, created_at FROM unlock_requests ORDER BY created_at DESC")
-    .all() as { user_id: number; message: string; created_at: number }[];
-
+async function Locks() {
+  const [open, resolved, requests] = await Promise.all([listLocks(true), listLocks(false, 20), listUnlockRequests()]);
   return (
     <div className="space-y-10">
       <section>
@@ -257,7 +315,7 @@ function Locks() {
             <article key={l.id} className="rounded-2xl border-2 border-foreground bg-card p-5 sm:p-6">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <p className="text-lg font-semibold">{l.name}</p>
+                  <p className="text-lg font-semibold">{l.full_name}</p>
                   <p className="text-sm text-muted">
                     {l.email} · {l.phone}
                   </p>
@@ -267,7 +325,6 @@ function Locks() {
                   <p className="mt-1 text-muted">Locked {fmt(l.created_at)}</p>
                 </div>
               </div>
-
               <div className="mt-5 grid gap-4 md:grid-cols-2">
                 <Evidence
                   title="Registered device"
@@ -291,14 +348,12 @@ function Locks() {
                   ua={l.attempt_user_agent}
                 />
               </div>
-
               {l.bound_fingerprint_hash === l.attempt_fingerprint_hash && (
                 <p className="mt-4 rounded-xl bg-sky-soft p-3 text-sm">
-                  💡 Both fingerprints match: this was probably the <strong>same browser</strong> after clearing
-                  cookies/site data, not a different person.
+                  💡 Both fingerprints match: this was probably the <strong>same browser</strong> after clearing cookies/site
+                  data, not a different person.
                 </p>
               )}
-
               {requests
                 .filter((r) => r.user_id === l.user_id)
                 .map((r, i) => (
@@ -307,7 +362,6 @@ function Locks() {
                     <p className="mt-1 whitespace-pre-wrap">{r.message}</p>
                   </blockquote>
                 ))}
-
               <ActionForm action={resolveLock} submitLabel="Apply" className="mt-5">
                 <input type="hidden" name="lockId" value={l.id} />
                 <fieldset className="flex flex-wrap gap-2">
@@ -332,7 +386,6 @@ function Locks() {
           ))}
         </div>
       </section>
-
       <section>
         <h2 className="text-xl font-bold">Recently resolved</h2>
         {resolved.length === 0 ? (
@@ -340,13 +393,7 @@ function Locks() {
         ) : (
           <Table
             head={["Account", "Locked", "Resolution", "By", "Note"]}
-            rows={resolved.map((l) => [
-              l.email,
-              fmt(l.created_at),
-              l.resolution ?? "",
-              l.resolver ?? "",
-              l.note ?? "",
-            ])}
+            rows={resolved.map((l) => [l.email, fmt(l.created_at), l.resolution ?? "", l.resolver ?? "", l.note ?? ""])}
           />
         )}
       </section>
@@ -371,33 +418,10 @@ function Evidence({ title, tone, rows, ua }: { title: string; tone: string; rows
   );
 }
 
-// ---------- users (FR-33) ----------
+// ---------- users (FR-33, FR-67) ----------
 
-type UserListRow = {
-  id: number;
-  name: string;
-  email: string;
-  phone: string;
-  status: string;
-  role: string;
-  created_at: number;
-  device_ua: string | null;
-  bound_at: number | null;
-  last_seen_at: number | null;
-};
-
-function Users({ q }: { q: string }) {
-  const like = `%${q.trim()}%`;
-  const users = db
-    .prepare(
-      `SELECT u.id, u.name, u.email, u.phone, u.status, u.role, u.created_at,
-              d.user_agent AS device_ua, d.bound_at, d.last_seen_at
-         FROM users u LEFT JOIN devices d ON d.user_id = u.id
-        WHERE u.email LIKE ? OR u.phone LIKE ? OR u.name LIKE ?
-        ORDER BY u.created_at DESC LIMIT 50`,
-    )
-    .all(like, like, like) as UserListRow[];
-
+async function Users({ q }: { q: string }) {
+  const users = await listUsers(q);
   return (
     <div className="space-y-5">
       <form className="flex gap-2" action="/admin">
@@ -405,7 +429,7 @@ function Users({ q }: { q: string }) {
         <input
           name="q"
           defaultValue={q}
-          placeholder="Search name, email or phone"
+          placeholder="Search name, email, username or phone"
           aria-label="Search users"
           className="min-w-0 flex-1 rounded-xl border border-border bg-background px-3.5 py-2.5 outline-none focus:border-gold"
         />
@@ -417,13 +441,19 @@ function Users({ q }: { q: string }) {
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
               <p className="font-semibold">
-                {u.name} {u.role === "ADMIN" && <span className="ml-1 text-xs font-bold text-violet">ADMIN</span>}
+                {u.full_name} {u.role === "ADMIN" && <span className="ml-1 text-xs font-bold text-violet">ADMIN</span>}
               </p>
               <p className="text-sm text-muted">
-                {u.email} · {u.phone}
+                {u.email}
+                {u.username && <> · @{u.username}</>} · {u.phone}
               </p>
             </div>
-            <StatusBadge status={u.status} />
+            <div className="flex gap-2">
+              {u.must_set_password && (
+                <span className="rounded-full bg-gold-soft px-2.5 py-0.5 text-xs font-bold text-gold">SETUP PENDING</span>
+              )}
+              <StatusBadge status={u.status} />
+            </div>
           </div>
           <p className="mt-3 text-sm">
             <span className="text-muted">Bound device: </span>
@@ -439,10 +469,22 @@ function Users({ q }: { q: string }) {
               <span className="text-muted">none (next login binds a device)</span>
             )}
           </p>
+          {u.must_set_password && (
+            <p className="mt-1 text-sm text-muted">
+              Set-password link:{" "}
+              {u.setup_link_expires && u.setup_link_expires > new Date(0) ? `expires ${fmt(u.setup_link_expires)}` : "none active"}
+            </p>
+          )}
           <div className="mt-4 grid gap-3 md:grid-cols-2">
-            <ActionForm action={resetUserDevice} submitLabel="Reset device" notePlaceholder="Reason, e.g. user got a new laptop">
-              <input type="hidden" name="userId" value={u.id} />
-            </ActionForm>
+            {u.must_set_password ? (
+              <ActionForm action={resendSetup} submitLabel="Resend setup link" notePlaceholder="Reason, e.g. link expired">
+                <input type="hidden" name="userId" value={u.id} />
+              </ActionForm>
+            ) : (
+              <ActionForm action={resetUserDevice} submitLabel="Reset device" notePlaceholder="Reason, e.g. user got a new laptop">
+                <input type="hidden" name="userId" value={u.id} />
+              </ActionForm>
+            )}
             {u.status !== "ACTIVE" && (
               <ActionForm action={unlockUser} submitLabel="Unlock" tone="mint">
                 <input type="hidden" name="userId" value={u.id} />
@@ -460,20 +502,15 @@ function Users({ q }: { q: string }) {
 
 // ---------- IP rules (FR-35) ----------
 
-function IpRules() {
-  const rules = db
-    .prepare(
-      "SELECT r.id, r.cidr, r.type, r.note, r.created_at, u.email AS creator FROM ip_rules r LEFT JOIN users u ON u.id = r.created_by ORDER BY r.created_at DESC",
-    )
-    .all() as { id: number; cidr: string; type: string; note: string; created_at: number; creator: string | null }[];
-
+async function IpRules() {
+  const rules = await listIpRules();
   return (
     <div className="space-y-8">
       <section className="rounded-2xl border border-border bg-card p-5 sm:p-6">
         <h2 className="text-lg font-semibold">Add a rule</h2>
         <p className="mt-1 text-sm text-muted">
-          Allow rules override everything (e.g. an office IP wrongly flagged as a proxy). Block rules refuse an IP or
-          range before the password check.
+          Allow rules override everything (e.g. an office IP wrongly flagged as a proxy). Block rules refuse an IP or range
+          before the password check.
         </p>
         <ActionForm action={addIpRule} submitLabel="Add rule" className="mt-4">
           <div className="flex flex-col gap-2 sm:flex-row">
@@ -484,19 +521,13 @@ function IpRules() {
               aria-label="IP or CIDR range"
               className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm outline-none focus:border-gold"
             />
-            <select
-              name="type"
-              aria-label="Rule type"
-              className="rounded-lg border border-border bg-background px-3 py-2 text-sm"
-              defaultValue="BLOCK"
-            >
+            <select name="type" aria-label="Rule type" className="rounded-lg border border-border bg-background px-3 py-2 text-sm" defaultValue="BLOCK">
               <option value="BLOCK">Block</option>
               <option value="ALLOW">Allow</option>
             </select>
           </div>
         </ActionForm>
       </section>
-
       <section>
         <h2 className="text-lg font-semibold">Rules ({rules.length})</h2>
         {rules.length === 0 && <Empty>No rules yet.</Empty>}
@@ -504,11 +535,7 @@ function IpRules() {
           {rules.map((r) => (
             <div key={r.id} className="rounded-xl border border-border bg-card p-4">
               <div className="flex flex-wrap items-center gap-3">
-                <span
-                  className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                    r.type === "BLOCK" ? "bg-danger-soft text-danger" : "bg-mint-soft text-mint"
-                  }`}
-                >
+                <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${r.type === "BLOCK" ? "bg-danger-soft text-danger" : "bg-mint-soft text-mint"}`}>
                   {r.type}
                 </span>
                 <code className="font-mono font-semibold">{r.cidr}</code>
@@ -529,53 +556,18 @@ function IpRules() {
 
 // ---------- audit (FR-51) ----------
 
-function Audit({ userId, event }: { userId: string; event: string }) {
-  const where: string[] = [];
-  const args: (string | number)[] = [];
-  if (/^\d+$/.test(userId)) {
-    where.push("a.user_id = ?");
-    args.push(Number(userId));
-  }
-  if (/^[A-Z_0-9]+$/.test(event)) {
-    where.push("a.event = ?");
-    args.push(event);
-  }
-  const rows = db
-    .prepare(
-      `SELECT a.created_at, a.event, a.ip, a.details, u.email AS user_email, act.email AS actor_email
-         FROM audit_log a LEFT JOIN users u ON u.id = a.user_id LEFT JOIN users act ON act.id = a.actor_id
-        ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-        ORDER BY a.id DESC LIMIT 200`,
-    )
-    .all(...args) as {
-    created_at: number;
-    event: string;
-    ip: string;
-    details: string;
-    user_email: string | null;
-    actor_email: string | null;
-  }[];
-  const events = (db.prepare("SELECT DISTINCT event FROM audit_log ORDER BY event").all() as { event: string }[]).map(
-    (e) => e.event,
-  );
-
+async function Audit({ userId, event }: { userId: string; event: string }) {
+  const filter = {
+    userId: /^\d+$/.test(userId) ? Number(userId) : undefined,
+    event: /^[A-Z_0-9]+$/.test(event) ? event : undefined,
+  };
+  const [rows, events] = await Promise.all([listAudit(filter), auditEvents()]);
   return (
     <div className="space-y-4">
       <form action="/admin" className="flex flex-wrap gap-2">
         <input type="hidden" name="tab" value="audit" />
-        <input
-          name="userId"
-          defaultValue={userId}
-          placeholder="User ID"
-          aria-label="Filter by user ID"
-          className="w-28 rounded-xl border border-border bg-background px-3 py-2 text-sm"
-        />
-        <select
-          name="event"
-          defaultValue={event}
-          aria-label="Filter by event"
-          className="rounded-xl border border-border bg-background px-3 py-2 text-sm"
-        >
+        <input name="userId" defaultValue={userId} placeholder="User ID" aria-label="Filter by user ID" className="w-28 rounded-xl border border-border bg-background px-3 py-2 text-sm" />
+        <select name="event" defaultValue={event} aria-label="Filter by event" className="rounded-xl border border-border bg-background px-3 py-2 text-sm">
           <option value="">All events</option>
           {events.map((e) => (
             <option key={e}>{e}</option>
@@ -595,7 +587,7 @@ function Audit({ userId, event }: { userId: string; event: string }) {
             r.user_email ?? "—",
             r.actor_email ?? "—",
             r.ip || "—",
-            r.details === "{}" ? "" : r.details,
+            Object.keys(r.details).length ? JSON.stringify(r.details) : "",
           ])}
           mono={[1, 4, 5]}
         />
@@ -606,32 +598,30 @@ function Audit({ userId, event }: { userId: string; event: string }) {
 
 // ---------- outbox ----------
 
-function Outbox() {
-  const mails = db
-    .prepare("SELECT id, to_email, subject, body, created_at, sent_at, error FROM email_outbox ORDER BY id DESC LIMIT 50")
-    .all() as { id: number; to_email: string; subject: string; body: string; created_at: number; sent_at: number | null; error: string | null }[];
-  const live = !!(process.env.RESEND_API_KEY && process.env.MAIL_FROM);
+async function Outbox() {
+  const mails = await listOutbox();
+  const isConsole = config.mail.driver === "console";
   return (
     <div className="space-y-4">
-      {!live && (
+      {isConsole ? (
         <Alert tone="gold">
-          Email sending isn&apos;t configured yet (set RESEND_API_KEY and MAIL_FROM). Emails are saved here instead.
+          Mail driver is <strong>console</strong> (development): emails are only saved here, not delivered. Set MAIL_DRIVER=resend
+          or smtp to send them.
         </Alert>
+      ) : (
+        <p className="text-sm text-muted">Bodies aren&apos;t stored for real deliveries, so links and codes never sit in the database.</p>
       )}
       {mails.length === 0 && <Empty>No emails yet.</Empty>}
       {mails.map((m) => (
         <details key={m.id} className="rounded-xl border border-border bg-card p-4">
           <summary className="cursor-pointer text-sm">
-            <strong>{m.subject}</strong> <span className="text-muted">→ {m.to_email} · {fmt(m.created_at)}</span>{" "}
-            {m.sent_at ? (
-              <span className="text-mint">sent</span>
-            ) : m.error ? (
-              <span className="text-danger">failed</span>
-            ) : (
-              <span className="text-muted">saved</span>
-            )}
+            <strong>{m.subject}</strong>{" "}
+            <span className="text-muted">
+              → {m.to_email} · {fmt(m.created_at)} · {m.kind}
+            </span>{" "}
+            {m.sent_at ? <span className="text-mint">sent</span> : m.error ? <span className="text-danger">failed</span> : <span className="text-muted">queued</span>}
           </summary>
-          <pre className="mt-3 font-sans text-sm whitespace-pre-wrap">{m.body}</pre>
+          {m.body ? <pre className="mt-3 font-sans text-sm whitespace-pre-wrap">{m.body}</pre> : <p className="mt-3 text-sm text-muted">Body not stored.</p>}
           {m.error && <p className="mt-2 text-sm text-danger">{m.error}</p>}
         </details>
       ))}
@@ -641,8 +631,8 @@ function Outbox() {
 
 // ---------- small pieces ----------
 
-function fmt(ms: number) {
-  return new Date(ms).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" });
+function fmt(d: Date) {
+  return d.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" });
 }
 
 function short(hash: string | null) {
@@ -650,8 +640,7 @@ function short(hash: string | null) {
 }
 
 function StatusBadge({ status }: { status: string }) {
-  const tone =
-    status === "ACTIVE" ? "bg-mint-soft text-mint" : status === "LOCKED" ? "bg-pink-soft text-pink" : "bg-danger-soft text-danger";
+  const tone = status === "ACTIVE" ? "bg-mint-soft text-mint" : status === "LOCKED" ? "bg-pink-soft text-pink" : "bg-danger-soft text-danger";
   return <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-bold ${tone}`}>{status}</span>;
 }
 

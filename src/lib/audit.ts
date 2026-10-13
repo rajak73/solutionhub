@@ -1,7 +1,7 @@
 import "server-only";
-import { db } from "./db";
+import { pool, type Queryable } from "./db";
 
-// FR-51
+// FR-51 events plus provisioning events (master prompt rule 11).
 export type AuditEvent =
   | "BIND"
   | "LOGIN_OK"
@@ -14,26 +14,37 @@ export type AuditEvent =
   | "FINGERPRINT_DRIFT"
   | "FORCE_LOGOUT"
   | "ADMIN_ACTION"
-  | "SIGNUP"
   | "LOGOUT"
   | "RATE_LIMITED"
+  | "CAPTCHA_FAILED"
   | "LOCKED_LOGIN_ATTEMPT"
   | "SESSION_IP_REVOKED"
+  | "REFRESH_REUSE"
   | "UNLOCK_REQUEST"
-  | "ADMIN_2FA";
+  | "ADMIN_2FA"
+  | "OTP_SENT"
+  | "OTP_FAILED"
+  | "ACCESS_REQUEST_SUBMITTED"
+  | "ACCESS_REQUEST_APPROVED"
+  | "ACCESS_REQUEST_REJECTED"
+  | "ACCOUNT_CREATED"
+  | "SETUP_LINK_SENT"
+  | "PASSWORD_SET"
+  | "PASSWORD_RESET_REQUESTED"
+  | "PASSWORD_RESET";
 
-export function audit(
+export async function audit(
   event: AuditEvent,
-  opts: { userId?: number | null; actorId?: number | null; ip?: string; details?: Record<string, unknown> } = {},
+  opts: {
+    userId?: number | null;
+    actorId?: number | null;
+    ip?: string;
+    details?: Record<string, unknown>;
+    client?: Queryable;
+  } = {},
 ) {
-  db.prepare(
-    "INSERT INTO audit_log (user_id, actor_id, event, ip, details, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-  ).run(
-    opts.userId ?? null,
-    opts.actorId ?? null,
-    event,
-    opts.ip ?? "",
-    JSON.stringify(opts.details ?? {}),
-    Date.now(),
+  await (opts.client ?? pool).query(
+    "INSERT INTO audit_log (user_id, actor_id, event, ip, details) VALUES ($1, $2, $3, $4, $5)",
+    [opts.userId ?? null, opts.actorId ?? null, event, opts.ip ?? "", JSON.stringify(opts.details ?? {})],
   );
 }
