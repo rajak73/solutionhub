@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { pool } from "@/lib/db";
 import { checkIp } from "@/lib/ip-intel";
 import { issueOtp, verifyOtp } from "@/lib/otp";
-import { clearLoginFailures, hit, loginGate, recordLoginFailure } from "@/lib/rate-limit";
+import { accountKey, clearLoginFailures, hit, loginGate, recordLoginFailure } from "@/lib/rate-limit";
 import { redis } from "@/lib/redis";
 
 describe("IP verdicts (FR-01..06, §8.5) with the mock provider", () => {
@@ -55,18 +55,20 @@ describe("OTP (FR-62)", () => {
 describe("rate limits (FR-50)", () => {
   it("per IP: 20 failures → CAPTCHA, 40 → blocked", async () => {
     const ip = "10.50.0.1";
-    for (let i = 0; i < 19; i++) await recordLoginFailure(ip, null);
-    expect(await loginGate(ip, null)).toEqual({ state: "ok" });
-    await recordLoginFailure(ip, null);
-    expect(await loginGate(ip, null)).toEqual({ state: "captcha" });
-    for (let i = 0; i < 20; i++) await recordLoginFailure(ip, null);
-    expect(await loginGate(ip, null)).toMatchObject({ state: "blocked", minutes: 15 });
+    // a different login ID each time: only the IP counter can catch this
+    for (let i = 0; i < 19; i++) await recordLoginFailure(ip, accountKey(`spray${i}@example.com`));
+    expect(await loginGate(ip, accountKey("fresh@example.com"))).toEqual({ state: "ok" });
+    await recordLoginFailure(ip, accountKey("spray19@example.com"));
+    expect(await loginGate(ip, accountKey("fresh@example.com"))).toEqual({ state: "captcha" });
+    for (let i = 20; i < 40; i++) await recordLoginFailure(ip, accountKey(`spray${i}@example.com`));
+    expect(await loginGate(ip, accountKey("fresh@example.com"))).toMatchObject({ state: "blocked", minutes: 15 });
   });
-  it("per account: 5 → CAPTCHA, cleared on success", async () => {
-    for (let i = 0; i < 5; i++) await recordLoginFailure(`10.51.0.${i}`, 999_001);
-    expect(await loginGate("10.51.1.1", 999_001)).toEqual({ state: "captcha" });
-    await clearLoginFailures(999_001);
-    expect(await loginGate("10.51.1.1", 999_001)).toEqual({ state: "ok" });
+  it("per account: 5 → CAPTCHA (even spread over many IPs), cleared on success", async () => {
+    const acct = accountKey("Victim@Example.com");
+    for (let i = 0; i < 5; i++) await recordLoginFailure(`10.51.0.${i}`, acct);
+    expect(await loginGate("10.51.1.1", accountKey("victim@example.com"))).toEqual({ state: "captcha" }); // case-insensitive
+    await clearLoginFailures(acct);
+    expect(await loginGate("10.51.1.1", acct)).toEqual({ state: "ok" });
   });
   it("fixed window counter", async () => {
     expect(await hit("t:x", 60_000)).toBe(1);

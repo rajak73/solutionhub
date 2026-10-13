@@ -1,24 +1,27 @@
 import "server-only";
 import { headers } from "next/headers";
-import { config } from "./config";
+import { CLIENT_IP_HEADER, normalizeIp } from "../../server/client-ip.mjs";
 
 /**
- * NFR-02: the client IP comes only from the trusted edge header (TRUSTED_IP_HEADER),
- * which the CDN / load balancer overwrites. Without it (local dev, app exposed directly),
- * Next.js fills x-forwarded-for from the socket; a client-supplied value would be trusted,
- * so production must set TRUSTED_IP_HEADER.
+ * NFR-02: the client IP is resolved once in server.mjs (socket address, or the configured
+ * TRUSTED_IP_HEADER as written by the trusted proxy) and handed over in an internal header that
+ * server.mjs always overwrites. Client-sent X-Forwarded-For & co. never reach this point.
+ *
+ * Without server.mjs (e.g. plain `next start`) the header is missing: the IP is unknown and the
+ * network check refuses the request (fail closed).
  */
+let warned = false;
 export function ipFromHeaders(h: Headers): string {
-  const name = config.trustedIpHeader || "x-forwarded-for";
-  const raw = h.get(name) ?? "";
-  const first = raw.split(",")[0]?.trim() ?? "";
-  return normalizeIp(first) || "0.0.0.0";
+  const ip = normalizeIp(h.get(CLIENT_IP_HEADER));
+  if (!ip && !warned) {
+    warned = true;
+    console.error("[ip] No resolved client IP: start the app with server.mjs (npm run dev / npm start). Refusing auth requests.");
+  }
+  return ip || "0.0.0.0";
 }
 
 export async function getClientIp(): Promise<string> {
   return ipFromHeaders(await headers());
 }
 
-export function normalizeIp(ip: string): string {
-  return ip.replace(/^::ffff:/i, "").trim(); // IPv4-mapped IPv6 → IPv4
-}
+export { normalizeIp };

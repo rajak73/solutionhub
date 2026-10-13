@@ -3,9 +3,9 @@
 Implementation of *BRD: Single-Device Account Lock System* v1.1 (14 Oct 2026).
 Build decisions and deviations: [`sdal-implementation-plan.md`](sdal-implementation-plan.md).
 
-**Test results (all passing):** 48 unit/service tests · 30 HTTP integration tests (every §8.4
-endpoint against `next start`, real Postgres + Redis) · 19 Playwright end-to-end tests covering
-AC-01..AC-21 in Chrome.
+**Test results (all passing):** 53 unit/service tests · 40 HTTP integration tests (every §8.4
+endpoint plus security checks, against the production server with real Postgres + Redis) ·
+19 Playwright end-to-end tests covering AC-01..AC-21 in Chrome.
 
 Status key: **Done** = built and covered by a passing test · **Partial** = built, but with a
 limit noted · **Not done**.
@@ -40,7 +40,7 @@ limit noted · **Not done**.
 | FR-40 | Done | one live session per account; a new login from the bound device replaces the old one |
 | FR-41 | Done | access token 15 min (Redis), refresh 7 days (hash in Postgres), rotated on every use, bound to the device; reusing an old refresh token revokes the session |
 | FR-42 | Done | refresh refused for `LOCKED`/`BANNED` and for sessions whose device was reset |
-| FR-50 | Partial | 5/account or 20/IP failures → CAPTCHA, 10/40 → 15-min block. **Turnstile is wired but untested with real keys** (tests use the mock provider) |
+| FR-50 | Partial | 5 failures per login ID (email) or 20 per IP in 15 min → CAPTCHA; 10/40 → 15-min block. Counted for unknown emails too, with byte-identical responses (no enumeration). **Turnstile is wired but untested with real keys** (tests use the mock provider) |
 | FR-51 | Done | all listed events, plus provisioning events |
 | FR-52 | Done | Postgres triggers block UPDATE, TRUNCATE and early DELETE; `npm run db:cleanup` removes rows > 12 months (**schedule it with cron**) |
 | FR-60 | Done | login = email/username + password; no signup, no social login |
@@ -59,10 +59,10 @@ limit noted · **Not done**.
 
 | ID | Status | Notes |
 | --- | --- | --- |
-| NFR-01 | Done | argon2id; device/refresh/set/reset tokens and OTPs stored as SHA-256; HSTS in production. TLS is terminated by your load balancer/CDN |
-| NFR-02 | Done | `TRUSTED_IP_HEADER`. **Must be set in production**, otherwise `X-Forwarded-For` can be spoofed |
+| NFR-01 | Done | argon2id; device/refresh/set/reset tokens and OTPs stored as SHA-256; `Strict-Transport-Security: max-age=31536000; includeSubDomains` in production. TLS is terminated by your load balancer/CDN |
+| NFR-02 | Done | `server.mjs` resolves the IP: socket address when `TRUSTED_IP_HEADER` is unset (all forwarded headers ignored), otherwise only the proxy-written entry of that header; optional `TRUSTED_PROXY_CIDRS`. Production refuses to start without `TRUSTED_IP_HEADER` |
 | NFR-03 | Done | admin role + TOTP 2FA (re-checked every 12 h); admin changes rate limited (30/min) and audited |
-| NFR-04 | Done | Origin check on every POST/DELETE, Server Action origin checks, CSP (`connect-src 'self'`) |
+| NFR-04 | Done | Origin check on every POST/DELETE, Server Action origin checks, CSP: only `https://challenges.cloudflare.com` allowed from outside (script/frame/connect), no `'unsafe-eval'` in production. `'unsafe-inline'` remains (see security fixes, item 3) |
 | NFR-05 | Partial | **Not load-tested.** A login does one Postgres transaction plus cached Redis lookups; the IP provider has a 3 s timeout |
 | NFR-06 | Done | < 1 s measured |
 | NFR-07 | n/a | deployment concern |
@@ -90,9 +90,18 @@ All 21 pass in `tests/e2e/sdal.spec.ts` (and most also in the integration suite)
 | AC-10 VPN/Tor refused before password | Done | | AC-21 reset elsewhere then login locks | Done |
 | AC-11 allow list | Done | | | |
 
+## Security fixes after manual testing (15 Oct 2026)
+
+| # | Finding | Fix | Tests |
+| --- | --- | --- | --- |
+| 1 | **Critical: client IP spoofing.** A client-sent `X-Forwarded-For` was trusted, giving fresh rate-limit buckets and a way around the VPN block. | New `server.mjs` + `server/client-ip.mjs` resolve the IP before Next.js: socket address when `TRUSTED_IP_HEADER` is unset; otherwise only that header's last (proxy-written) entry, optionally only from `TRUSTED_PROXY_CIDRS`. Every other forwarding header is deleted from the request. Production exits with a clear error if `TRUSTED_IP_HEADER` is missing. Plain `next start` fails closed. | unit: `tests/unit/client-ip.test.ts` (5). integration: `tests/integration/security.test.ts`, startup refusal, spoofed headers don't change the IP, don't bypass the IP rate limit, don't bypass the VPN/Tor block (both modes) |
+| 2 | CSP blocked Cloudflare Turnstile. | `https://challenges.cloudflare.com` added to `script-src`, `frame-src`, `connect-src` (only that host). | integration: header check |
+| 3 | Production headers. | No `'unsafe-eval'` in production (dev server only); HSTS exactly `max-age=31536000; includeSubDomains`. **Not changed:** `'unsafe-inline'` stays, because every page uses Partial Prerendering and Next.js documents nonce-based CSP as incompatible with it (static shells can't carry a per-request nonce). Moving to nonces means rendering every page per request, which needs the owner's decision. | integration: production-build header check |
+| 4 | FR-50: no CAPTCHA after 8 wrong passwords. The per-account counter was keyed by user ID, so unknown emails were never counted (and that difference revealed which emails exist). | Counter keyed by the hashed login ID (a username maps to its account's email), counted whether or not the account exists. | unit: rate-limit tests. integration: 8 wrong attempts give byte-identical responses for a real and a made-up email, CAPTCHA from the 5th; the limit follows the email across IPs |
+
 ## Files
 
-- **New:** `docker-compose.yml`, `db/migrations/001_init.sql`, `scripts/{migrate,create-admin,cleanup}.mjs`,
+- **New:** `server.mjs`, `server/client-ip.mjs`, `docker-compose.yml`, `db/migrations/001_init.sql`, `scripts/{migrate,create-admin,cleanup}.mjs`,
   `src/proxy.ts`, `src/lib/{config,redis,tokens,errors,api,api-client,auth-service,provisioning,otp,captcha,admin-queries,admin-service}.ts`,
   `src/app/api/**` (22 route handlers), pages `request-access`, `set-password`, `forgot-password`,
   `reset-password`, `blocked`, `src/components/captcha.tsx`, `tests/**`, `vitest.config.mts`,
@@ -123,3 +132,4 @@ All 21 pass in `tests/e2e/sdal.spec.ts` (and most also in the integration suite)
 5. Cloudflare Turnstile keys for CAPTCHA.
 6. Whether to turn on mobile OTP, and which SMS provider.
 7. Support contact address for the "Report a problem" link on `/blocked` (currently `support@example.com`).
+8. Strict CSP without `'unsafe-inline'`: requires dropping Partial Prerendering (every page rendered per request) so nonces can be used. Trade-off: slower first paint and more server load.

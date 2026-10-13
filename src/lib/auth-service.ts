@@ -4,7 +4,7 @@ import { verifyCaptcha } from "./captcha";
 import { one, type UserRow } from "./db";
 import { bindOrLock, type DeviceContext } from "./device-binding";
 import { burnPasswordCheck, verifyPassword } from "./password";
-import { clearLoginFailures, loginGate, recordLoginFailure } from "./rate-limit";
+import { accountKey, clearLoginFailures, loginGate, recordLoginFailure } from "./rate-limit";
 import type { CookieSpec } from "./session";
 
 export const ACCOUNT_LOCKED = "Account locked. Contact support.";
@@ -31,9 +31,11 @@ export async function login(input: {
 }): Promise<LoginResult> {
   const { ctx } = input;
   const user = await findUserByLogin(input.identifier);
+  // Same counter for a real and an unknown login ID (no account enumeration).
+  const account = accountKey(user?.email ?? input.identifier);
 
   // Step 3: rate limit (FR-50): failures → CAPTCHA → temporary block.
-  const gate = await loginGate(ctx.ip, user?.id ?? null);
+  const gate = await loginGate(ctx.ip, account);
   if (gate.state === "blocked") {
     await audit("RATE_LIMITED", { userId: user?.id, ip: ctx.ip });
     return {
@@ -48,17 +50,18 @@ export async function login(input: {
   }
 
   // Step 4: constant-time password check. Wrong → never lock (FR-21).
+  // Identical response whether or not the account exists.
   const ok = user ? await verifyPassword(input.password, user.password_hash) : false;
   if (!user) await burnPasswordCheck(input.password);
   if (!user || !ok) {
-    await recordLoginFailure(ctx.ip, user?.id ?? null);
+    await recordLoginFailure(ctx.ip, account);
     await audit("LOGIN_FAIL", { userId: user?.id, ip: ctx.ip });
-    const next = await loginGate(ctx.ip, user?.id ?? null);
+    const next = await loginGate(ctx.ip, account);
     return {
       status: 401,
       code: "INVALID_CREDENTIALS",
       error: "Incorrect email or password.",
-      captcha: next.state === "captcha",
+      captcha: next.state !== "ok",
     };
   }
 
@@ -72,7 +75,7 @@ export async function login(input: {
   const bound = await bindOrLock(user, ctx);
   if (!bound.ok) return { status: 423, code: "ACCOUNT_LOCKED", error: ACCOUNT_LOCKED };
 
-  await clearLoginFailures(user.id);
+  await clearLoginFailures(account);
   await audit("LOGIN_OK", { userId: user.id, ip: ctx.ip });
   return { status: 200, deviceToken: bound.deviceToken, cookies: bound.cookies, bound: bound.bound };
 }

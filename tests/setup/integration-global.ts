@@ -3,12 +3,12 @@ import fs from "node:fs";
 import { INTEGRATION_ENV, INTEGRATION_PORT } from "./env";
 import { resetStores } from "./db";
 
-/** Fresh database + a production server (`next start`) with test settings. Run `next build` first. */
+/** Fresh database + the production server (server.mjs) with test settings. Run `next build` first. */
 export default async function setup() {
   if (!fs.existsSync(".next/BUILD_ID")) throw new Error("Run `npm run build` before the integration tests.");
   await resetStores(INTEGRATION_ENV);
 
-  const server: ChildProcess = spawn("node_modules/.bin/next", ["start", "-p", String(INTEGRATION_PORT)], {
+  const server: ChildProcess = spawn("node", ["server.mjs", "-p", String(INTEGRATION_PORT)], {
     env: { ...process.env, ...INTEGRATION_ENV, NODE_ENV: "production" },
     stdio: ["ignore", "pipe", "pipe"],
   });

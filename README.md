@@ -56,11 +56,15 @@ Every setting is in [`.env.example`](.env.example) with its default. Before goin
 
 | Setting | Why |
 | --- | --- |
-| `TRUSTED_IP_HEADER` | **Required behind a CDN/load balancer** (e.g. `cf-connecting-ip`). Without it a client can fake its IP. |
+| `TRUSTED_IP_HEADER` | **Required in production** (the server refuses to start without it), e.g. `cf-connecting-ip`. Optionally pin your proxies with `TRUSTED_PROXY_CIDRS`. |
 | `IP_PROVIDER=ipqs` + `IPQS_API_KEY` | ip-api.com (the default) is free for non-commercial use only and misses residential proxies. |
 | `MAIL_DRIVER=resend` or `smtp` | Real email delivery. |
-| `CAPTCHA_PROVIDER=turnstile` + keys | The default `mock` CAPTCHA is a plain checkbox for development. Set this **before** `npm run build`: login and request-access pages are prerendered with it, and the CSP is built from it. |
+| `CAPTCHA_PROVIDER=turnstile` + keys | The default `mock` CAPTCHA is a plain checkbox for development. Set this **before** `npm run build`: login and request-access pages are prerendered with it. |
 | HTTPS | Terminate TLS in front of the app; HSTS is sent in production. |
+
+Always start the app with `npm start` (production) or `npm run dev`. Both run `server.mjs`, which
+works out the client IP and strips every client-supplied forwarding header. Plain `next start`
+isn't supported: the app can't tell who's calling, so it refuses every login (fail closed).
 
 Run `npm run db:cleanup` daily (cron). It removes audit rows older than 12 months (FR-52) and
 expired codes, links and sessions.
@@ -69,9 +73,9 @@ expired codes, links and sessions.
 
 ```bash
 npm test                    # everything below, in order
-npm run test:unit           # 48 service/unit tests against real Postgres + Redis
+npm run test:unit           # 53 service/unit tests against real Postgres + Redis
 npm run build
-npm run test:integration    # 30 HTTP tests: every API endpoint, on `next start`
+npm run test:integration    # 40 HTTP tests: every API endpoint + security checks, on the production server
 npm run test:e2e            # 19 Playwright tests: AC-01..AC-21 in real browsers
 ```
 
@@ -103,6 +107,7 @@ status codes (401, 403 `IP_BLOCKED`, 423 `ACCOUNT_LOCKED`, 429). Every POST need
 
 ```
 db/migrations/           SQL migrations (npm run db:migrate)
+server.mjs, server/       app server: client-IP resolution (NFR-02), then Next.js
 scripts/                 migrate, create-admin, cleanup
 src/proxy.ts             token refresh + IP re-check before every request
 src/lib/                 services: auth-service, device-binding, session, provisioning,

@@ -3,11 +3,11 @@ import fs from "node:fs";
 import { E2E_ENV, E2E_PORT } from "../setup/env";
 import { resetStores } from "../setup/db";
 
-/** Fresh e2e database + `next start` with test settings. Run `npm run build` first. */
+/** Fresh e2e database + the production server (server.mjs) with test settings. Run `npm run build` first. */
 export default async function globalSetup() {
   if (!fs.existsSync(".next/BUILD_ID")) throw new Error("Run `npm run build` before the e2e tests.");
   await resetStores(E2E_ENV);
-  const server = spawn("node_modules/.bin/next", ["start", "-p", String(E2E_PORT)], {
+  const server = spawn("node", ["server.mjs", "-p", String(E2E_PORT)], {
     env: { ...process.env, ...E2E_ENV, NODE_ENV: "production" },
     stdio: ["ignore", "pipe", "pipe"],
   });

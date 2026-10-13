@@ -1,6 +1,7 @@
 import "server-only";
 import { config } from "./config";
 import { redis } from "./redis";
+import { sha256 } from "./tokens";
 
 /** Fixed-window counter: increments and returns the new count. */
 export async function hit(key: string, windowMs: number): Promise<number> {
@@ -23,28 +24,37 @@ export async function reset(key: string) {
 }
 
 // ---------- FR-50: login failures → CAPTCHA → temporary block ----------
+//
+// The per-account counter is keyed by the login ID (the email; a username maps to its account's
+// email), hashed, and counted whether or not an account exists. So an unknown email behaves
+// exactly like a real one and responses can't be used to discover accounts.
+
+
+export function accountKey(loginId: string) {
+  return sha256(loginId.trim().toLowerCase());
+}
 
 export type LoginGate = { state: "ok" } | { state: "captcha" } | { state: "blocked"; minutes: number };
 
-export async function loginGate(ip: string, userId: number | null): Promise<LoginGate> {
+export async function loginGate(ip: string, account: string): Promise<LoginGate> {
   const { rl } = config;
-  const ipFails = await count(`login-fail:ip:${ip}`);
-  const acctFails = userId === null ? 0 : await count(`login-fail:acct:${userId}`);
+  const ipKey = `login-fail:ip:${ip}`;
+  const acctKey = `login-fail:acct:${account}`;
+  const [ipFails, acctFails] = await Promise.all([count(ipKey), count(acctKey)]);
 
   if (ipFails >= rl.ipBlock || acctFails >= rl.accountBlock) {
-    const waits = [await ttl(`login-fail:ip:${ip}`)];
-    if (userId !== null && acctFails >= rl.accountBlock) waits.push(await ttl(`login-fail:acct:${userId}`));
+    const waits = [ipFails >= rl.ipBlock ? await ttl(ipKey) : 0, acctFails >= rl.accountBlock ? await ttl(acctKey) : 0];
     return { state: "blocked", minutes: Math.max(1, Math.ceil(Math.max(...waits) / 60_000)) };
   }
   if (ipFails >= rl.ipCaptcha || acctFails >= rl.accountCaptcha) return { state: "captcha" };
   return { state: "ok" };
 }
 
-export async function recordLoginFailure(ip: string, userId: number | null) {
+export async function recordLoginFailure(ip: string, account: string) {
   await hit(`login-fail:ip:${ip}`, config.rl.windowMs);
-  if (userId !== null) await hit(`login-fail:acct:${userId}`, config.rl.windowMs);
+  await hit(`login-fail:acct:${account}`, config.rl.windowMs);
 }
 
-export async function clearLoginFailures(userId: number) {
-  await reset(`login-fail:acct:${userId}`);
+export async function clearLoginFailures(account: string) {
+  await reset(`login-fail:acct:${account}`);
 }

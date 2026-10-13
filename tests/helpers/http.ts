@@ -18,16 +18,22 @@ export class Device {
     public fingerprint = "c".repeat(64),
   ) {}
 
-  async req(method: string, path: string, body?: unknown, opts: { origin?: string | null; accept?: string } = {}) {
+  async req(
+    method: string,
+    path: string,
+    body?: unknown,
+    opts: { origin?: string | null; accept?: string; headers?: Record<string, string>; base?: string } = {},
+  ) {
     const headers: Record<string, string> = {
       "x-test-client-ip": this.ip,
       "user-agent": this.ua,
       accept: opts.accept ?? "application/json",
+      ...opts.headers,
     };
-    if (opts.origin !== null) headers.origin = opts.origin ?? BASE;
+    if (opts.origin !== null) headers.origin = opts.origin ?? opts.base ?? BASE;
     if (this.jar.size) headers.cookie = [...this.jar].map(([k, v]) => `${k}=${v}`).join("; ");
     if (body !== undefined) headers["content-type"] = "application/json";
-    const res = await fetch(BASE + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), redirect: "manual" });
+    const res = await fetch((opts.base ?? BASE) + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), redirect: "manual" });
     for (const c of res.headers.getSetCookie()) {
       const [pair, ...attrs] = c.split(";");
       const [name, ...v] = pair.split("=");
@@ -43,14 +49,14 @@ export class Device {
     } catch {}
     return { status: res.status, json, text, headers: res.headers };
   }
-  post(path: string, body?: unknown, opts?: { origin?: string | null; accept?: string }) {
+  post(path: string, body?: unknown, opts?: { origin?: string | null; accept?: string; headers?: Record<string, string>; base?: string }) {
     return this.req("POST", path, body ?? {}, opts);
   }
   get(path: string) {
     return this.req("GET", path);
   }
-  login(email: string, password: string, extra: Record<string, unknown> = {}) {
-    return this.post("/api/auth/login", { email, password, fingerprint: this.fingerprint, ...extra });
+  login(email: string, password: string, extra: Record<string, unknown> = {}, opts?: { headers?: Record<string, string>; base?: string }) {
+    return this.post("/api/auth/login", { email, password, fingerprint: this.fingerprint, ...extra }, opts);
   }
 }
 
