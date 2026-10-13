@@ -1,5 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { Suspense } from "react";
+import { SupportEmail } from "@/components/support-email";
+import { LockReason } from "./lock-reason";
 import { UnlockRequestForm } from "./unlock-request-form";
 
 export const metadata: Metadata = { title: "Account locked" };
@@ -21,6 +24,7 @@ export default function LockedPage() {
             Each account works on only one device. Your account was used on a device that isn&apos;t the registered
             one, so it was locked and every session was logged out.
           </p>
+          <LockReason />
         </div>
 
         <ol className="mt-8 space-y-3 rounded-2xl border-2 border-foreground bg-card p-6 text-[15px] shadow-[5px_5px_0_var(--foreground)]">
@@ -44,6 +48,13 @@ export default function LockedPage() {
         </div>
 
         <p className="mt-6 text-center text-sm text-muted">
+          Questions? Write to{" "}
+          <Suspense fallback="our support team">
+            <SupportEmail subject="Locked account" className="font-medium text-foreground underline underline-offset-2" />
+          </Suspense>
+          .
+        </p>
+        <p className="mt-3 text-center text-sm text-muted">
           <Link href="/" className="font-medium text-foreground underline-offset-4 hover:underline">
             Back to home
           </Link>

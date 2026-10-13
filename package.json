@@ -13,7 +13,8 @@
     "test:integration": "VITE_CONFIG_NATIVE_IGNORE_WARNING=true vitest run --project integration",
     "test:e2e": "playwright test",
     "test": "npm run test:unit && npm run build && npm run test:integration && npm run test:e2e",
-    "db:cleanup": "node scripts/cleanup.mjs"
+    "db:cleanup": "node scripts/cleanup.mjs",
+    "scheduler": "node scripts/scheduler.mjs"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.2.2",

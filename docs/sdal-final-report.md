@@ -3,9 +3,10 @@
 Implementation of *BRD: Single-Device Account Lock System* v1.1 (14 Oct 2026).
 Build decisions and deviations: [`sdal-implementation-plan.md`](sdal-implementation-plan.md).
 
-**Test results (all passing):** 53 unit/service tests · 40 HTTP integration tests (every §8.4
-endpoint plus security checks, against the production server with real Postgres + Redis) ·
-19 Playwright end-to-end tests covering AC-01..AC-21 in Chrome.
+**Test results (all passing):** 60 unit/service tests (+2 live Cloudflare Turnstile checks,
+opt-in with `RUN_NETWORK_TESTS=1`) · 44 HTTP integration tests (every §8.4 endpoint plus security
+and production checks, against the production server with real Postgres + Redis) · 19 Playwright
+end-to-end tests covering AC-01..AC-21 in Chrome.
 
 Status key: **Done** = built and covered by a passing test · **Partial** = built, but with a
 limit noted · **Not done**.
@@ -40,7 +41,7 @@ limit noted · **Not done**.
 | FR-40 | Done | one live session per account; a new login from the bound device replaces the old one |
 | FR-41 | Done | access token 15 min (Redis), refresh 7 days (hash in Postgres), rotated on every use, bound to the device; reusing an old refresh token revokes the session |
 | FR-42 | Done | refresh refused for `LOCKED`/`BANNED` and for sessions whose device was reset |
-| FR-50 | Partial | 5 failures per login ID (email) or 20 per IP in 15 min → CAPTCHA; 10/40 → 15-min block. Counted for unknown emails too, with byte-identical responses (no enumeration). **Turnstile is wired but untested with real keys** (tests use the mock provider) |
+| FR-50 | Done | 5 failures per login ID (email) or 20 per IP in 15 min → CAPTCHA; 10/40 → 15-min block. Counted for unknown emails too, with byte-identical responses (no enumeration). Turnstile verification checked against Cloudflare's official test keys (`tests/unit/turnstile-live.test.ts`); production keys still to be entered |
 | FR-51 | Done | all listed events, plus provisioning events |
 | FR-52 | Done | Postgres triggers block UPDATE, TRUNCATE and early DELETE; `npm run db:cleanup` removes rows > 12 months (**schedule it with cron**) |
 | FR-60 | Done | login = email/username + password; no signup, no social login |
@@ -70,7 +71,7 @@ limit noted · **Not done**.
 | NFR-09 | Partial | privacy notice at `/privacy`, fingerprints hashed, 12-month audit retention. **Needs legal review** against the DPDP Act |
 | NFR-10 | Done | locked, blocked and session-ended messages say what happened and what to do |
 | NFR-11 | Partial | e2e runs in Chrome only. Firefox/Safari/iPad are simulated by user agent, not real engines |
-| NFR-12 | Partial | admin Overview: logins, binds, locks, IP blocks, provider p95 latency and errors, lock-spike banner. **No external alerting** (email/pager) yet |
+| NFR-12 | Partial | admin Overview: logins, binds, locks, IP blocks, provider p95 latency and errors, lock-spike banner, ban-flagged accounts; `/api/health` for uptime monitors. **No push alerting** (email/pager) yet; DEPLOY.md §12 suggests an uptime monitor |
 
 ## Acceptance criteria
 
@@ -89,6 +90,30 @@ All 21 pass in `tests/e2e/sdal.spec.ts` (and most also in the integration suite)
 | AC-09 Unlock + reset | Done | | AC-20 expired link | Done |
 | AC-10 VPN/Tor refused before password | Done | | AC-21 reset elsewhere then login locks | Done |
 | AC-11 allow list | Done | | | |
+
+## Accepted risks
+
+| Risk | Why accepted | Mitigations in place | Revisit when |
+| --- | --- | --- | --- |
+| **CSP allows `'unsafe-inline'` scripts** (owner decision, 15 Oct 2026) | Every page uses Next.js Partial Prerendering. Its static shells contain inline bootstrap scripts and can't carry a per-request nonce; Next.js documents nonce-based CSP as incompatible with PPR. Removing `'unsafe-inline'` would mean rendering every page on each request. | No `'unsafe-eval'` in production; `script-src`, `frame-src` and `connect-src` allow only this site plus `https://challenges.cloudflare.com`, so an injected script couldn't load code from or send data (e.g. the IndexedDB device token) to anywhere else; `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, `frame-ancestors 'none'`; React escapes all rendered text; no user-supplied HTML is ever rendered. | Next.js supports hashes/nonces with PPR, or an XSS finding |
+| Honest users locked after clearing data or switching browsers | Agreed BRD policy | Warnings on login/set-password, lock reason shown, unlock request form, fast admin queue | Lock rate on Overview rises |
+| Residential/mobile proxies may pass | No provider catches all | IPQualityScore with fraud score ≥ 75 | False negatives reported |
+
+## Owner decisions (15 Oct 2026)
+
+| Decision | Choice | Where |
+| --- | --- | --- |
+| IP intelligence | IPQualityScore | `IP_PROVIDER=ipqs` (`.env.production.example`) |
+| Email | Resend, `noreply@<domain>` | `MAIL_DRIVER=resend`, `MAIL_FROM` |
+| CAPTCHA | Cloudflare Turnstile | `CAPTCHA_PROVIDER=turnstile`, `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` |
+| Show lock reason | Yes: reason, device type and time, never IPs; only after a correct password | `SHOW_LOCK_REASON=true`; `src/lib/lock-info.ts`, `/locked` "What happened", lock email |
+| Ban policy | Flag at the 3rd lock; admin confirms | `BAN_FLAG_AFTER_LOCKS=3`; `BAN_SUGGESTED` audit event, red flag + "Ban" pre-selected in the lock queue, Overview count |
+| Support email | `support@<domain>` | `SUPPORT_EMAIL`, shown on `/locked`, `/blocked` and in emails (read at request time) |
+| Hosting | VPS + Nginx + Cloudflare | `docker-compose.prod.yml`, `deploy/`, `DEPLOY.md`. Nginx accepts only Cloudflare IPs, takes `CF-Connecting-IP` from them and sends `X-Real-IP`; the app trusts only Nginx (`TRUSTED_IP_HEADER=x-real-ip`, `TRUSTED_PROXY_CIDRS=172.28.0.10/32`) |
+| Strict CSP | Keep `'unsafe-inline'` | Accepted risk above |
+
+Production also refuses to start with any dev-only setting (mock CAPTCHA, console mail, mock IP
+provider, http `APP_URL`, example.com addresses) or a missing key (`server/prod-env.mjs`).
 
 ## Security fixes after manual testing (15 Oct 2026)
 
@@ -123,13 +148,12 @@ All 21 pass in `tests/e2e/sdal.spec.ts` (and most also in the integration suite)
    on this device" email as the BRD's mitigation.
 6. **A single Postgres and Redis** are single points of failure until they're made highly available.
 
-## Needs the owner's decision
+## Still open
 
-1. Which IP-intelligence provider, and the monthly budget (BRD open question).
-2. Whether a locked user may see the lock reason (BRD open question; today the page explains it generally).
-3. Ban policy: after how many locks (BRD open question; today bans are manual).
-4. Email provider (Resend or SMTP) and the sender address.
-5. Cloudflare Turnstile keys for CAPTCHA.
-6. Whether to turn on mobile OTP, and which SMS provider.
-7. Support contact address for the "Report a problem" link on `/blocked` (currently `support@example.com`).
-8. Strict CSP without `'unsafe-inline'`: requires dropping Partial Prerendering (every page rendered per request) so nonces can be used. Trade-off: slower first paint and more server load.
+1. Production secrets and domain to be entered in `.env.production` (DEPLOY.md §3).
+2. Mobile OTP stays off until an SMS provider is chosen.
+3. Push alerting (email/pager) for lock spikes and provider errors.
+4. DPDP Act review of `/privacy`.
+5. The production image hasn't been built on this Mac (too little free disk); the Dockerfile passes
+   `docker build --check`, the compose file validates, and the Nginx config passes `nginx -t` and was
+   checked to refuse non-Cloudflare traffic. Build it on the server (DEPLOY.md §6).

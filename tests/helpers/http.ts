@@ -43,7 +43,8 @@ export class Device {
       else this.jar.set(name.trim(), value);
     }
     const text = await res.text();
-    let json: Record<string, unknown> = {};
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let json: Record<string, any> = {};
     try {
       json = JSON.parse(text);
     } catch {}

@@ -12,6 +12,11 @@ const base = {
   TRUSTED_IP_HEADER: "x-test-client-ip",
   REFRESH_REUSE_GRACE_MS: "1500",
   ADMIN_ACTIONS_PER_MIN: "1000", // suites run dozens of admin actions in seconds
+  SDAL_TEST_MODE: "true", // the production build runs locally with mock providers
+  SHOW_LOCK_REASON: "true",
+  BAN_FLAG_AFTER_LOCKS: "3",
+  SUPPORT_EMAIL: "help@sdal.test",
+  MAIL_FROM: "SolutionHub <no-reply@sdal.test>",
 };
 
 export const UNIT_ENV = {

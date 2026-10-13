@@ -49,9 +49,11 @@ export type LockRow = {
   resolved_at: Date | null;
   note: string | null;
   resolver: string | null;
+  lock_count: number;
 };
 
-const LOCK_SELECT = `SELECT l.*, u.full_name, u.email, u.phone, u.status, r.email AS resolver
+const LOCK_SELECT = `SELECT l.*, u.full_name, u.email, u.phone, u.status, r.email AS resolver,
+       (SELECT count(*)::int FROM lock_events x WHERE x.user_id = l.user_id) AS lock_count
   FROM lock_events l JOIN users u ON u.id = l.user_id LEFT JOIN users r ON r.id = l.resolved_by`;
 
 export function listLocks(open: boolean, limit = 100) {
@@ -172,11 +174,14 @@ export async function overviewMetrics() {
   );
   const c = Object.fromEntries(Object.entries(counts ?? {}).map(([k, v]) => [k, Number(v)])) as Counts;
   const dailyAvg = c.locks_prev_week / 7;
-  const queues = await one<{ pending_requests: number; open_locks: number; users: number; locked: number; banned: number }>(
+  const queues = await one<{ pending_requests: number; ban_flagged: number; open_locks: number; users: number; locked: number; banned: number }>(
     `SELECT (SELECT count(*) FROM access_requests WHERE status = 'PENDING')::int AS pending_requests,
+            (SELECT count(DISTINCT l.user_id) FROM lock_events l WHERE l.resolved_at IS NULL
+               AND (SELECT count(*) FROM lock_events x WHERE x.user_id = l.user_id) >= $1)::int AS ban_flagged,
             (SELECT count(*) FROM lock_events WHERE resolved_at IS NULL)::int AS open_locks,
             count(*)::int AS users, count(*) FILTER (WHERE status = 'LOCKED')::int AS locked,
             count(*) FILTER (WHERE status = 'BANNED')::int AS banned FROM users`,
+    [config.banFlagAfterLocks],
   );
 
   // Provider health (NFR-12): latency samples and errors in the last hour, from Redis.

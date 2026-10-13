@@ -224,7 +224,7 @@ export async function setPassword(
   token: string,
   password: string,
   ctx: DeviceContext,
-): Promise<{ ok: true; deviceToken: string; cookies: CookieSpec[] } | { ok: false; reason: "LOCKED" | "BANNED" }> {
+): Promise<{ ok: true; deviceToken: string; cookies: CookieSpec[] } | { ok: false; reason: "LOCKED" | "BANNED"; userId: number }> {
   const status = await passwordTokenStatus(token, "SET");
   if (status.state !== "VALID") throw new ServiceError(410, `TOKEN_${status.state}`, TOKEN_ERRORS[status.state]);
   const policy = await checkPasswordPolicy(password, { email: status.email });
@@ -241,7 +241,7 @@ export async function setPassword(
   });
 
   const bound = await bindOrLock(user, ctx);
-  if (!bound.ok) return bound;
+  if (!bound.ok) return { ...bound, userId: user.id };
   await audit("LOGIN_OK", { userId: user.id, ip: ctx.ip, details: { via: "set-password" } });
   // §10 mitigation for a forwarded link: tell the owner which device is now registered.
   await sendEmail(
@@ -395,7 +395,7 @@ export async function rejectAccessRequest(requestId: number, adminId: number, no
     await sendEmail(
       r.email,
       `About your ${SITE_NAME} access request`,
-      `Hi ${r.full_name},\n\nThanks for your interest. We're unable to approve your access request at this time.`,
+      `Hi ${r.full_name},\n\nThanks for your interest. We're unable to approve your access request at this time.\n\nQuestions? Write to ${config.supportEmail}.`,
       "NOTICE",
     );
   }

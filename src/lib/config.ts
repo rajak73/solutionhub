@@ -79,6 +79,11 @@ export const config = {
     breachCheck: str("PASSWORD_BREACH_CHECK", "off") as "off" | "hibp",
   },
 
+  // Owner decisions (15 Oct 2026)
+  showLockReason: bool("SHOW_LOCK_REASON", true), // locked users see the reason, device type and time (never IPs)
+  banFlagAfterLocks: num("BAN_FLAG_AFTER_LOCKS", 3), // flag an account for ban at its Nth lock; an admin confirms
+  supportEmail: str("SUPPORT_EMAIL", "support@example.com"),
+
   admin: {
     issuer: str("ADMIN_2FA_ISSUER", "SolutionHub"),
     mfaValidMs: num("ADMIN_MFA_VALID_HOURS", 12) * HOUR,

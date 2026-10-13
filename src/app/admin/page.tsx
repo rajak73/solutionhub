@@ -176,6 +176,11 @@ function Overview({ m }: { m: Awaited<ReturnType<typeof overviewMetrics>> }) {
         <Link href="/admin?tab=locks" className="rounded-xl border-2 border-foreground bg-card px-4 py-2 text-sm font-semibold">
           🔒 {m.open_locks} open lock{m.open_locks === 1 ? "" : "s"}
         </Link>
+        {m.ban_flagged > 0 && (
+          <Link href="/admin?tab=locks" className="rounded-xl border-2 border-danger bg-danger-soft px-4 py-2 text-sm font-semibold text-danger">
+            🚩 {m.ban_flagged} flagged for ban
+          </Link>
+        )}
       </div>
       <p className="text-sm text-muted">Last 24 hours</p>
       <div className="grid grid-cols-2 gap-4 md:grid-cols-3">
@@ -348,6 +353,12 @@ async function Locks() {
                   ua={l.attempt_user_agent}
                 />
               </div>
+              {l.lock_count >= config.banFlagAfterLocks && (
+                <p role="alert" className="mt-4 rounded-xl border-2 border-danger bg-danger-soft p-3 text-sm font-semibold text-danger">
+                  🚩 Flagged for ban: lock #{l.lock_count} for this account (policy: ban after {config.banFlagAfterLocks}). &quot;Ban
+                  account&quot; is pre-selected; you still decide.
+                </p>
+              )}
               {l.bound_fingerprint_hash === l.attempt_fingerprint_hash && (
                 <p className="mt-4 rounded-xl bg-sky-soft p-3 text-sm">
                   💡 Both fingerprints match: this was probably the <strong>same browser</strong> after clearing cookies/site
@@ -376,7 +387,13 @@ async function Locks() {
                       key={value}
                       className="flex cursor-pointer items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm has-[:checked]:border-foreground has-[:checked]:bg-subtle"
                     >
-                      <input type="radio" name="action" value={value} defaultChecked={i === 0} required />
+                      <input
+                        type="radio"
+                        name="action"
+                        value={value}
+                        defaultChecked={l.lock_count >= config.banFlagAfterLocks ? value === "BAN" : i === 0}
+                        required
+                      />
                       {label}
                     </label>
                   ))}

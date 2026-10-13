@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 import nextEnv from "@next/env";
 import next from "next";
 import { CLIENT_IP_HEADER, FORWARDING_HEADERS, parseTrustedProxies, resolveClientIp } from "./server/client-ip.mjs";
+import { productionEnvProblems } from "./server/prod-env.mjs";
 
 const { values } = parseArgs({
   options: {
@@ -19,16 +20,22 @@ const dev = values.dev;
 nextEnv.loadEnvConfig(process.cwd(), dev);
 
 const trustedHeader = (process.env.TRUSTED_IP_HEADER ?? "").trim().toLowerCase();
-if (process.env.NODE_ENV === "production" && !trustedHeader) {
-  console.error(
-    [
-      "✗ Refusing to start: TRUSTED_IP_HEADER is not set.",
-      "  In production the app must sit behind a proxy/CDN that writes the real client IP into a header,",
-      "  e.g. TRUSTED_IP_HEADER=cf-connecting-ip (Cloudflare) or x-real-ip (nginx: proxy_set_header X-Real-IP $remote_addr).",
-      "  Without it, the VPN block and IP rate limits can't trust any IP. See .env.example.",
-    ].join("\n"),
-  );
-  process.exit(1);
+if (process.env.NODE_ENV === "production") {
+  const problems = productionEnvProblems(process.env);
+  if (problems.length) {
+    const ipMissing = problems.some((p) => p.startsWith("TRUSTED_IP_HEADER"));
+    console.error(
+      [
+        ipMissing ? "✗ Refusing to start: TRUSTED_IP_HEADER is not set." : "✗ Refusing to start: production settings are incomplete.",
+        ...problems.map((p) => `  - ${p}`),
+        "  The app must sit behind a proxy that writes the real client IP into a header (see DEPLOY.md and .env.production.example).",
+      ].join("\n"),
+    );
+    process.exit(1);
+  }
+  if (process.env.SDAL_TEST_MODE === "true") {
+    console.warn("⚠ SDAL_TEST_MODE=true: mock IP provider / CAPTCHA / console mail are allowed. Never use this in production.");
+  }
 }
 const trustedProxies = parseTrustedProxies(process.env.TRUSTED_PROXY_CIDRS);
 

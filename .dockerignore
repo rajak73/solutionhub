@@ -1,0 +1,12 @@
+.git
+node_modules
+.next
+data
+backups
+test-results
+playwright-report
+.env*
+!.env.example
+!.env.production.example
+deploy/nginx/certs
+*.log

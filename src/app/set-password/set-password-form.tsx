@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { DeviceWarning } from "@/components/device-warning";
 import { Field, FormAlert, PasswordInput, SubmitButton } from "@/components/form";
-import { postJson } from "@/lib/api-client";
+import { postJson, rememberLock } from "@/lib/api-client";
 import { deviceSignals, storeDeviceToken } from "@/lib/device-client";
 
 /** FR-68 set-password (binds this browser and logs in) and FR-69 reset-password. */
@@ -43,7 +43,10 @@ export function SetPasswordForm({
         router.refresh();
         return;
       }
-      if (r.code === "ACCOUNT_LOCKED") return router.push("/locked");
+      if (r.code === "ACCOUNT_LOCKED") {
+        rememberLock(r.lock);
+        return router.push("/locked");
+      }
       if (r.code === "IP_BLOCKED") return router.push("/blocked");
       setPending(false);
       setError(r.error);

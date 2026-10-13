@@ -137,6 +137,9 @@ test("AC-03: correct password from a tablet locks; laptop is sent to the locked 
     await tablet.page.click("main button[type=submit]");
     await tablet.page.waitForURL((u) => u.pathname === "/locked");
   }
+  // owner decision: the locked page says what happened (device type and time)
+  await expect(tablet.page.getByText("What happened", { exact: true })).toBeVisible();
+  await expect(tablet.page.getByText("Safari on iPad")).toBeVisible();
   await laptop.page.waitForURL((u) => u.pathname === "/locked", { timeout: 5000 });
   const seconds = (Date.now() - t0) / 1000;
   expect(seconds).toBeLessThan(5);

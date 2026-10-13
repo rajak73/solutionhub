@@ -50,6 +50,9 @@ The same command promotes an existing account to admin.
 In development, emails aren't delivered: they show up under **Admin → Email outbox**
 (`MAIL_DRIVER=console`).
 
+**Deploying to production:** see [`DEPLOY.md`](DEPLOY.md) (VPS + Nginx + Cloudflare, Docker
+Compose with Postgres, Redis, daily backups and cleanup, go-live checklist).
+
 ## Configuration
 
 Every setting is in [`.env.example`](.env.example) with its default. Before going live:
@@ -73,9 +76,10 @@ expired codes, links and sessions.
 
 ```bash
 npm test                    # everything below, in order
-npm run test:unit           # 53 service/unit tests against real Postgres + Redis
+npm run test:unit           # 60 service/unit tests against real Postgres + Redis
+                            #   RUN_NETWORK_TESTS=1 adds 2 live Cloudflare Turnstile checks
 npm run build
-npm run test:integration    # 40 HTTP tests: every API endpoint + security checks, on the production server
+npm run test:integration    # 44 HTTP tests: every API endpoint + security/production checks
 npm run test:e2e            # 19 Playwright tests: AC-01..AC-21 in real browsers
 ```
 
@@ -107,8 +111,10 @@ status codes (401, 403 `IP_BLOCKED`, 423 `ACCOUNT_LOCKED`, 429). Every POST need
 
 ```
 db/migrations/           SQL migrations (npm run db:migrate)
-server.mjs, server/       app server: client-IP resolution (NFR-02), then Next.js
-scripts/                 migrate, create-admin, cleanup
+server.mjs, server/       app server: client-IP resolution (NFR-02), production env guard
+scripts/                 migrate, create-admin, cleanup, scheduler
+deploy/                  nginx (Cloudflare-only, real IP), backup/restore, compose.sh
+Dockerfile, docker-compose.prod.yml   production image and stack
 src/proxy.ts             token refresh + IP re-check before every request
 src/lib/                 services: auth-service, device-binding, session, provisioning,
                          ip-intel, rate-limit, otp, password, mailer, admin-service, …

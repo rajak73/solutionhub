@@ -6,7 +6,7 @@ import { useState, type FormEvent } from "react";
 import { Captcha, type CaptchaConfig } from "@/components/captcha";
 import { DeviceWarning } from "@/components/device-warning";
 import { Field, FormAlert, PasswordInput, SubmitButton, inputClass } from "@/components/form";
-import { postJson } from "@/lib/api-client";
+import { postJson, rememberLock } from "@/lib/api-client";
 import { deviceSignals, storeDeviceToken } from "@/lib/device-client";
 
 /** FR-60: email/username + password only. No signup link, no social login. */
@@ -36,7 +36,10 @@ export function LoginForm({ captcha }: { captcha: CaptchaConfig }) {
       router.refresh();
       return; // keep the button busy while navigating
     }
-    if (result.code === "ACCOUNT_LOCKED") return router.push("/locked");
+    if (result.code === "ACCOUNT_LOCKED") {
+      rememberLock(result.lock);
+      return router.push("/locked");
+    }
     if (result.code === "IP_BLOCKED") return router.push("/blocked");
 
     setPending(false);

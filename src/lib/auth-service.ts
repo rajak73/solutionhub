@@ -3,6 +3,7 @@ import { audit } from "./audit";
 import { verifyCaptcha } from "./captcha";
 import { one, type UserRow } from "./db";
 import { bindOrLock, type DeviceContext } from "./device-binding";
+import { lockInfoFor, type LockInfo } from "./lock-info";
 import { burnPasswordCheck, verifyPassword } from "./password";
 import { accountKey, clearLoginFailures, loginGate, recordLoginFailure } from "./rate-limit";
 import type { CookieSpec } from "./session";
@@ -11,7 +12,7 @@ export const ACCOUNT_LOCKED = "Account locked. Contact support.";
 
 export type LoginResult =
   | { status: 200; deviceToken: string; cookies: CookieSpec[]; bound: boolean }
-  | { status: 401 | 423 | 429; code: string; error: string; captcha?: boolean };
+  | { status: 401 | 423 | 429; code: string; error: string; captcha?: boolean; lock?: LockInfo };
 
 /** Login ID is the email; an admin-chosen username also works (FR-70). */
 export async function findUserByLogin(identifier: string) {
@@ -68,12 +69,12 @@ export async function login(input: {
   // Step 5: locked or banned → refused from every device (FR-24).
   if (user.status !== "ACTIVE") {
     await audit("LOCKED_LOGIN_ATTEMPT", { userId: user.id, ip: ctx.ip, details: { status: user.status } });
-    return { status: 423, code: "ACCOUNT_LOCKED", error: ACCOUNT_LOCKED };
+    return { status: 423, code: "ACCOUNT_LOCKED", error: ACCOUNT_LOCKED, lock: await lockInfoFor(user.id) };
   }
 
   // Steps 6–11.
   const bound = await bindOrLock(user, ctx);
-  if (!bound.ok) return { status: 423, code: "ACCOUNT_LOCKED", error: ACCOUNT_LOCKED };
+  if (!bound.ok) return { status: 423, code: "ACCOUNT_LOCKED", error: ACCOUNT_LOCKED, lock: await lockInfoFor(user.id) };
 
   await clearLoginFailures(account);
   await audit("LOGIN_OK", { userId: user.id, ip: ctx.ip });

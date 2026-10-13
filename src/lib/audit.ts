@@ -9,6 +9,7 @@ export type AuditEvent =
   | "IP_BLOCKED"
   | "SECOND_DEVICE"
   | "LOCK"
+  | "BAN_SUGGESTED"
   | "UNLOCK"
   | "DEVICE_RESET"
   | "FINGERPRINT_DRIFT"

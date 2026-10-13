@@ -14,6 +14,8 @@ import {
 } from "./session";
 import { SITE_NAME } from "./site";
 import { sha256 } from "./tokens";
+import { config } from "./config";
+import { describeUserAgent } from "./ua";
 
 export type DeviceContext = {
   ip: string;
@@ -42,7 +44,7 @@ export async function bindOrLock(
   type Outcome =
     | { kind: "ok"; deviceToken: string; deviceId: number; sid: string; refreshToken: string; replaced: string[]; bound: boolean; name: string; role: UserRole }
     | { kind: "refused"; reason: "LOCKED" | "BANNED" }
-    | { kind: "locked"; revoked: string[] };
+    | { kind: "locked"; revoked: string[]; at: Date };
 
   const outcome = await tx(async (client): Promise<Outcome> => {
     // Step 6: row lock. Status is re-read under the lock (it may have changed since the password check).
@@ -108,10 +110,17 @@ export async function bindOrLock(
       details: { userAgent, geo, tokenPresented: !!ctx.presentedToken },
     });
     await audit("LOCK", { userId: user.id, ip: ctx.ip, client, details: { lockEventId: rows[0].id } });
+    // Owner decision: flag for ban at the Nth lock. An admin still decides.
+    const locks = Number(
+      (await client.query<{ n: string }>("SELECT count(*) n FROM lock_events WHERE user_id = $1", [user.id])).rows[0].n,
+    );
+    if (locks >= config.banFlagAfterLocks) {
+      await audit("BAN_SUGGESTED", { userId: user.id, ip: ctx.ip, client, details: { locks } });
+    }
     if (revoked.length) {
       await audit("FORCE_LOGOUT", { userId: user.id, ip: ctx.ip, client, details: { sessions: revoked.length } });
     }
-    return { kind: "locked", revoked };
+    return { kind: "locked", revoked, at: new Date() };
   });
 
   if (outcome.kind === "refused") return { ok: false, reason: outcome.reason };
@@ -127,8 +136,12 @@ export async function bindOrLock(
         `Someone logged in to your ${SITE_NAME} account from a device that isn't your registered device, ` +
           "so we locked the account and logged out every session to protect it.",
         "",
+        ...(config.showLockReason
+          ? ["", `What happened: a login from ${describeUserAgent(userAgent)} at ${outcome.at.toUTCString()}.`]
+          : []),
+        "",
         "Each account works on only one device. To get it unlocked, open the locked-account page on the website " +
-          "and send an unlock request, or contact support. An admin will review it.",
+          `and send an unlock request, or write to ${config.supportEmail}. An admin will review it.`,
       ].join("\n"),
       "LOCK",
     );

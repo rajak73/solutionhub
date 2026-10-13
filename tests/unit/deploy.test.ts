@@ -1,0 +1,56 @@
+import { describe, expect, it } from "vitest";
+import { productionEnvProblems } from "../../server/prod-env.mjs";
+import { nextDailyRun } from "../../server/schedule.mjs";
+
+const GOOD = {
+  TRUSTED_IP_HEADER: "x-real-ip",
+  DATABASE_URL: "postgres://x",
+  REDIS_URL: "redis://x",
+  APP_URL: "https://solutionhub.in",
+  MAIL_FROM: "SolutionHub <noreply@solutionhub.in>",
+  SUPPORT_EMAIL: "support@solutionhub.in",
+  IP_PROVIDER: "ipqs",
+  IPQS_API_KEY: "k",
+  MAIL_DRIVER: "resend",
+  RESEND_API_KEY: "re_x",
+  CAPTCHA_PROVIDER: "turnstile",
+  TURNSTILE_SITE_KEY: "s",
+  TURNSTILE_SECRET_KEY: "t",
+};
+
+describe("production start-up guard", () => {
+  it("accepts a complete production config", () => {
+    expect(productionEnvProblems(GOOD)).toEqual([]);
+  });
+  it("lists every problem: missing keys, dev-only providers, http URL, example.com", () => {
+    const problems = productionEnvProblems({
+      ...GOOD,
+      TRUSTED_IP_HEADER: "",
+      IPQS_API_KEY: "",
+      MAIL_DRIVER: "console",
+      CAPTCHA_PROVIDER: "mock",
+      APP_URL: "http://x.in",
+      SUPPORT_EMAIL: "support@example.com",
+    });
+    expect(problems.join("\n")).toMatch(/TRUSTED_IP_HEADER/);
+    expect(problems.join("\n")).toMatch(/IPQS_API_KEY/);
+    expect(problems.join("\n")).toMatch(/MAIL_DRIVER=console/);
+    expect(problems.join("\n")).toMatch(/CAPTCHA_PROVIDER=mock/);
+    expect(problems.join("\n")).toMatch(/https/);
+    expect(problems.join("\n")).toMatch(/example\.com/);
+    expect(productionEnvProblems({ ...GOOD, CAPTCHA_PROVIDER: "turnstile", TURNSTILE_SECRET_KEY: "" }).join()).toMatch(/TURNSTILE/);
+  });
+  it("test mode only relaxes the provider checks, never TRUSTED_IP_HEADER", () => {
+    expect(productionEnvProblems({ ...GOOD, SDAL_TEST_MODE: "true", MAIL_DRIVER: "console", CAPTCHA_PROVIDER: "mock" })).toEqual([]);
+    expect(productionEnvProblems({ ...GOOD, SDAL_TEST_MODE: "true", TRUSTED_IP_HEADER: "" }).join()).toMatch(/TRUSTED_IP_HEADER/);
+  });
+});
+
+describe("daily schedule (db:cleanup)", () => {
+  it("runs later today, or tomorrow once the time has passed", () => {
+    expect(nextDailyRun(new Date("2026-10-14T10:00:00Z"), "21:30").toISOString()).toBe("2026-10-14T21:30:00.000Z");
+    expect(nextDailyRun(new Date("2026-10-14T21:30:00Z"), "21:30").toISOString()).toBe("2026-10-15T21:30:00.000Z");
+    expect(nextDailyRun(new Date("2026-12-31T23:00:00Z"), "00:05").toISOString()).toBe("2027-01-01T00:05:00.000Z");
+    expect(() => nextDailyRun(new Date(), "25:00")).toThrow();
+  });
+});

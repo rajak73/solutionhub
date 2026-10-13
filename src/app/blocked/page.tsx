@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { Suspense } from "react";
+import { SupportEmail } from "@/components/support-email";
 
 export const metadata: Metadata = { title: "Network not allowed" };
 
@@ -24,13 +26,14 @@ export default function BlockedPage() {
           <Link href="/login" className="rounded-xl bg-foreground px-5 py-3 font-medium text-background hover:opacity-85">
             Try again
           </Link>
-          <a
-            href="mailto:support@example.com?subject=Network%20blocked%20at%20login"
-            className="rounded-xl border border-border px-5 py-3 font-medium hover:bg-subtle"
-          >
-            Report a problem
-          </a>
         </div>
+        <p className="mt-6 text-sm text-muted">
+          Think this is a mistake? Report it to{" "}
+          <Suspense fallback="our support team">
+            <SupportEmail subject="Network blocked at login" className="font-medium text-foreground underline underline-offset-2" />
+          </Suspense>
+          .
+        </p>
       </div>
     </div>
   );
