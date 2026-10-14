@@ -8,6 +8,7 @@ Browser ──HTTPS──▶ Cloudflare ──HTTPS (origin cert)──▶ Nginx
                                                        │ CF-Connecting-IP → X-Real-IP      no internet)
                                                        ▼
                                                    scheduler (daily db:cleanup) · backup (daily pg_dump)
+                                                   worker (AI jobs: Redis queue → Anthropic API)
 ```
 
 Decisions this setup is built for (15 Oct 2026): IPQualityScore for IP checks, Resend for email,
@@ -26,6 +27,7 @@ at their 3rd lock (an admin confirms). All of them are settings in `.env.product
 | Resend account | API key + your domain verified (Resend → Domains, add the DNS records it shows, in Cloudflare) |
 | Turnstile widget | Cloudflare dashboard → Turnstile → Add widget for your domain → site key + secret key |
 | An authenticator app | For the admin 2FA (Google Authenticator, Microsoft Authenticator, Authy) |
+| Anthropic API key | console.anthropic.com → API keys, on a **paid plan** (NFR-15: paid tiers don't train on your data). Set a spend limit there too, as a backstop to `AI_MONTHLY_BUDGET` |
 
 ## 2. Prepare the server
 
@@ -96,7 +98,7 @@ Refresh Cloudflare's ranges monthly: `deploy/nginx/update-cloudflare-ips.sh && d
 
 ```bash
 deploy/compose.sh build                 # builds solutionhub-app:latest (~3–5 min)
-deploy/compose.sh up -d                 # postgres, redis → migrate → app → nginx, scheduler, backup
+deploy/compose.sh up -d                 # postgres, redis → migrate (+ seed template) → app, worker → nginx, scheduler, backup
 deploy/compose.sh ps                    # everything "running"/"healthy"; migrate "exited (0)"
 deploy/compose.sh logs -f app           # "> Ready on … client IP from "x-real-ip" (trusted proxies only)"
 curl -fsS https://<yourdomain>/api/health   # {"ok":true,"postgres":true,"redis":true}
@@ -114,6 +116,22 @@ deploy/compose.sh run --rm app node scripts/create-admin.mjs \
 Open the printed link **in the browser you'll use for admin work** (it becomes the account's only
 device), set a password, then go to `/admin` and scan the QR code with your authenticator app.
 
+### AI worker (task workspace, §7H)
+
+The `worker` service runs generation and review jobs from the Redis queue (BullMQ): 3 retries with
+exponential backoff, a 10-minute timeout per job, then `FAILED`. It is on the `edge` network because
+it needs the internet to reach the Anthropic API; Postgres and Redis stay internal.
+
+- `deploy/compose.sh logs -f worker` shows `[worker] ready · queue sdal-ai · concurrency 4`.
+- **Admin → Overview** shows the worker heartbeat; red means no worker is running and tasks stay `QUEUED`.
+- More throughput: raise `AI_WORKER_CONCURRENCY`, or `deploy/compose.sh up -d --scale worker=2`.
+- On stop or update it lets running jobs finish and save (`stop_grace_period: 11m`), so a
+  `docker compose up -d` after a release can take up to 11 minutes while a long generation finishes.
+- Settings: `ANTHROPIC_API_KEY` (required), `REVIEW_PROVIDER=anthropic` (the only adapter so far),
+  `AI_DEFAULT_GENERATION_MODEL` / `AI_DEFAULT_REVIEW_MODEL` / `AI_DEFAULT_EFFORT` (used only for the
+  seeded template; templates carry their own models afterwards), `AI_DAILY_TASK_LIMIT`,
+  `AI_MONTHLY_BUDGET` + `AI_BUDGET_CURRENCY` (starting values, editable in **Admin → AI usage**).
+
 ## 8. Smoke test (10 minutes)
 
 1. `/request-access` from your phone on mobile data: the email code arrives (Resend), the Turnstile widget shows.
@@ -123,6 +141,8 @@ device), set a password, then go to `/admin` and scan the QR code with your auth
 4. **Admin → Locked accounts**: the lock is there with evidence; unlock it.
 5. Turn on a VPN and open `/login`: "Login is not allowed from this network".
 6. **Admin → Audit log** shows all of the above.
+7. Log in as an expert, **My tasks → + New task**, Task ID `SMOKE-1`: the draft streams in; paste a
+   response, the review appears beside it. **Admin → AI usage** shows both calls and their cost.
 
 ## 9. Backups and restore
 
@@ -145,6 +165,7 @@ device), set a password, then go to `/admin` and scan the QR code with your auth
 | Postgres backup | `backup` service | daily at `BACKUP_HOUR_UTC` |
 | Cloudflare IP ranges refresh | manual / host cron | monthly |
 | Tor exit list | inside the app | hourly, automatic |
+| AI generation / review jobs | `worker` service | continuously, from the Redis queue |
 
 Check: `deploy/compose.sh logs scheduler | tail` shows "next cleanup at …".
 
@@ -163,7 +184,10 @@ Take a backup first (`… backup.sh --now`) when a release contains a new file i
 - **Admin → Overview**: logins, binds, locks, network blocks, IP-provider latency/errors, a red
   banner on a lock spike (> 3× daily average) and accounts flagged for ban.
 - Point an uptime monitor (UptimeRobot, Better Stack, …) at `https://<yourdomain>/api/health`.
-- `deploy/compose.sh logs --since 1h app` for errors; logs rotate at 5 × 20 MB per container.
+- **Admin → AI usage**: calls, tokens and cost by day, expert and model, failed calls, budget. At 80%
+  of the monthly budget a banner appears and every admin gets one email; at 100% new tasks and
+  reviews are refused until next month or until an admin raises the budget.
+- `deploy/compose.sh logs --since 1h app` (and `worker`) for errors; logs rotate at 5 × 20 MB per container.
 
 ---
 
@@ -175,6 +199,8 @@ Take a backup first (`… backup.sh --now`) when a release contains a new file i
 - [ ] `MAIL_DRIVER=resend`; domain verified in Resend (SPF/DKIM green); `MAIL_FROM` uses that domain
 - [ ] `CAPTCHA_PROVIDER=turnstile` with the production site/secret keys
 - [ ] `SUPPORT_EMAIL` is a real, monitored inbox
+- [ ] `ANTHROPIC_API_KEY` set (paid plan); `AI_MOCK` not set; `AI_MONTHLY_BUDGET` agreed with the owner
+- [ ] Worker running (Admin → Overview heartbeat green); smoke test step 7 passed
 - [ ] `SDAL_TEST_MODE` not set; app starts without a "Refusing to start" message
 
 **Network and TLS**

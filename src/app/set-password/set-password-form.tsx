@@ -39,7 +39,7 @@ export function SetPasswordForm({
       const r = await postJson<{ deviceToken: string }>("/api/auth/set-password", { token, password, ...(await deviceSignals()) });
       if (r.ok) {
         await storeDeviceToken(r.deviceToken);
-        router.push("/");
+        router.push("/tasks");
         router.refresh();
         return;
       }

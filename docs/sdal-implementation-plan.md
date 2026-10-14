@@ -1,4 +1,4 @@
-# SDAL implementation plan (BRD v1.1)
+# SDAL implementation plan (BRD v1.1, Phase 6 from v1.2)
 
 Source of truth: *BRD: Single-Device Account Lock System*, v1.1 (14 Oct 2026).
 Where the master prompt and the BRD disagree, the BRD wins; conflicts are listed at the end.
@@ -67,6 +67,14 @@ BRD v1.0 on SQLite (commit `6de0546`).
 1. Redis pub/sub force logout ≤ 5 s; unlock-request form; FR-04 re-check; NFR-12 metrics + spike alert; CSRF (Origin check on every cookie-authenticated POST), CSP, HSTS
 2. Unit, integration and Playwright suites; AC-01..AC-21 pass; final report
 
+**Phase 6: task workspace (BRD v1.2 §7H, FR-80..92)**
+1. Migration `002`: `prompt_templates` (immutable versions), `tasks`, `task_generations`, `task_responses`, `ai_calls`, `usage_limits`; seed "General task – v1"
+2. AI provider layer (`src/lib/ai`): Anthropic SDK (streaming, effort, refusal fallback), mock adapter, price table
+3. BullMQ queue + separate worker (3 retries, exponential backoff, 10-min timeout, `FAILED`); live output via Redis pub/sub → SSE
+4. Expert dashboard, new-task dialog, task page (stream, response, review, notes, copy, regenerate, cancel, retry)
+5. Limits (daily per expert, monthly budget, 80%/100% alerts), admin Prompt templates + AI usage tabs, audit events
+6. Tests for AC-22..AC-32; README, DEPLOY.md, final report
+
 ## Assumptions
 
 - No production data exists yet (dev databases only), so no user migration is needed.
@@ -85,4 +93,7 @@ BRD v1.0 on SQLite (commit `6de0546`).
 | Realtime transport | "WebSocket/SSE" (FR-23) | Phase 5 says WebSocket | **SSE** at `GET /api/auth/ws` (BRD allows it; Route Handlers can't upgrade to WebSocket) |
 | Default stack | — | NestJS + Prisma "if repo is empty" | Repo isn't empty and Next.js is usable, so **Next.js Route Handlers + `pg`** |
 | API paths | `/auth/...`, `/admin/...` | same | Served under `/api/...` (e.g. `/api/auth/login`); the mapping table is in the README |
+| Task jobs (v1.2) | BullMQ "e.g." (NFR-14) | BullMQ | **BullMQ** worker as its own process (`npm run worker`, compose `worker` service) |
+| Review provider (FR-92) | Anthropic or another paid provider | second slot | Interface + `REVIEW_PROVIDER` slot; only the Anthropic adapter exists until a provider is chosen |
+| Review effort | template has one effort field | — | Generation uses the template's effort; review uses `AI_REVIEW_EFFORT` (default medium) |
 | Fingerprint library | "e.g. FingerprintJS" | `@fingerprintjs/fingerprintjs` | In-house collector (same signals, no BSL licence) |

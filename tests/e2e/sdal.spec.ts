@@ -37,9 +37,6 @@ test.beforeAll(async ({ browser }) => {
 test.afterEach(async () => {
   await closeAllExcept([admin, laptop]);
 });
-test.afterAll(async () => {
-  await db.end();
-});
 
 test("AC-15: no signup page, no signup route, no social login", async ({ page }) => {
   expect((await page.goto("/signup"))?.status()).toBe(404);
@@ -226,10 +223,10 @@ test("AC-12: two simultaneous first logins → exactly one bound device, the oth
     await d.page.fill("#password", "purple-Tiger-Lamp-77");
   }
   await Promise.all([a.page.click("main button[type=submit]"), b.page.click("main button[type=submit]")]);
-  await Promise.all([a, b].map((d) => d.page.waitForURL((u) => u.pathname === "/" || u.pathname === "/locked", { timeout: 15_000 })));
+  await Promise.all([a, b].map((d) => d.page.waitForURL((u) => u.pathname === "/tasks" || u.pathname === "/locked", { timeout: 15_000 })));
   await expect.poll(() => deviceCount(email)).toBe(1);
   const paths = [new URL(a.page.url()).pathname, new URL(b.page.url()).pathname].sort();
-  expect(paths).toEqual(["/", "/locked"]);
+  expect(paths).toEqual(["/locked", "/tasks"]);
   expect((await q("SELECT status FROM users WHERE id = $1", [id]))[0]).toEqual({ status: "LOCKED" });
 });
 

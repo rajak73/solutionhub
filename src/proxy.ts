@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { ipFromHeaders } from "@/lib/client-ip";
+import { one } from "@/lib/db";
 import {
   COOKIE,
   NOTICE_REASONS,
@@ -48,19 +49,33 @@ export async function proxy(request: NextRequest) {
     ended = "IP";
   }
 
+  // AC-28: someone else's task page is a real 404. The page itself streams (PPR), so by the time
+  // it could call notFound() the 200 status is already sent; decide here, before rendering.
+  const taskPage = /^\/tasks\/([^/]+)\/?$/.exec(request.nextUrl.pathname);
+  const missingTask = !!(taskPage && info && !ended && !(await ownsTask(info.uid, taskPage[1])));
+
   // Forward the updated cookies to the app for this request.
   for (const name of clear) request.cookies.delete(name);
   for (const c of set) request.cookies.set(c.name, c.value);
   const notice = ended && NOTICE_REASONS.includes(ended) ? ended : null;
   if (notice) request.cookies.set(COOKIE.ended, notice);
 
-  const response = NextResponse.next({ request: { headers: new Headers(request.headers) } });
+  const response = missingTask
+    ? NextResponse.rewrite(new URL("/_task-not-found", request.url), { request: { headers: new Headers(request.headers) } })
+    : NextResponse.next({ request: { headers: new Headers(request.headers) } });
   for (const name of clear) response.cookies.delete(name);
   for (const c of set) response.cookies.set(c.name, c.value, c.options);
   if (notice) {
     response.cookies.set(COOKIE.ended, notice, { path: "/", sameSite: "lax", maxAge: 24 * 60 * 60, httpOnly: false });
   }
   return response;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function ownsTask(uid: number, id: string) {
+  if (!UUID_RE.test(id)) return false;
+  return !!(await one("SELECT 1 FROM tasks WHERE id = $1 AND user_id = $2", [id, uid]));
 }
 
 export const config = {

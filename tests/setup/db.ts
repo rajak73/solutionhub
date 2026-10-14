@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import pg from "pg";
 import { Redis } from "ioredis";
 
 /** Drops and recreates a database's schema, runs migrations, and flushes its Redis db. */
-export async function resetStores(env: { DATABASE_URL: string; REDIS_URL: string }) {
+export async function resetStores(env: Record<string, string> & { DATABASE_URL: string; REDIS_URL: string }) {
   const url = new URL(env.DATABASE_URL);
   const dbName = url.pathname.slice(1);
 
@@ -18,8 +18,21 @@ export async function resetStores(env: { DATABASE_URL: string; REDIS_URL: string
   await client.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
   await client.end();
   execFileSync("node", ["scripts/migrate.mjs"], { env: { ...process.env, DATABASE_URL: env.DATABASE_URL }, stdio: "pipe" });
+  execFileSync("node", ["scripts/seed.mjs"], { env: { ...process.env, ...env }, stdio: "pipe" });
 
   const redis = new Redis(env.REDIS_URL);
   await redis.flushdb();
   await redis.quit();
+}
+
+/** Starts the AI worker (src/worker) with the given env; returns a stop function. */
+export function startWorker(env: Record<string, string>) {
+  const child = spawn(process.execPath, ["--conditions=react-server", "--import", "tsx", "src/worker/main.ts"], {
+    env: { ...process.env, ...env, NODE_ENV: "production" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let log = "";
+  child.stdout?.on("data", (d) => (log += d));
+  child.stderr?.on("data", (d) => (log += d));
+  return { stop: () => child.kill("SIGTERM"), log: () => log };
 }

@@ -51,14 +51,27 @@ services:
       migrate: { condition: service_completed_successfully }
     networks: [edge, backend]
 
-  # Applies database migrations, then exits. `up` waits for it before starting the app.
+  # Applies database migrations and seeds the example template once, then exits.
   migrate:
     <<: *app
-    command: ["node", "scripts/migrate.mjs"]
+    command: ["sh", "-c", "node scripts/migrate.mjs && node scripts/seed.mjs"]
     restart: "no"
     depends_on:
       postgres: { condition: service_healthy }
     networks: [backend]
+
+  # AI worker (NFR-14): generation + review jobs from the Redis queue. Scale with `--scale worker=N`.
+  # On stop it lets running jobs finish and save (FR-91), so give it time.
+  worker:
+    <<: *app
+    command: ["node", "--conditions=react-server", "--import", "tsx", "src/worker/main.ts"]
+    stop_grace_period: 11m
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    networks: [edge, backend] # edge: needs the internet to reach the AI provider
+    healthcheck: { disable: true } # liveness shows on Admin → Overview (worker heartbeat)
 
   # Daily `db:cleanup` (FR-52 retention, expired tokens) at CLEANUP_AT_UTC.
   scheduler:

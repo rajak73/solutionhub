@@ -32,7 +32,7 @@ export function LoginForm({ captcha }: { captcha: CaptchaConfig }) {
 
     if (result.ok) {
       await storeDeviceToken(result.deviceToken); // FR-11 mirror
-      router.push("/");
+      router.push("/tasks");
       router.refresh();
       return; // keep the button busy while navigating
     }

@@ -31,6 +31,12 @@ export async function UserMenu() {
   return (
     <div className="flex items-center gap-2 sm:gap-3">
       <SessionWatcher />
+      <Link
+        href="/tasks"
+        className="rounded-full bg-gold-soft px-3 py-1.5 text-sm font-semibold text-gold transition-opacity hover:opacity-85"
+      >
+        My tasks
+      </Link>
       {user.role === "ADMIN" && (
         <Link
           href="/admin"

@@ -84,6 +84,33 @@ export const config = {
   banFlagAfterLocks: num("BAN_FLAG_AFTER_LOCKS", 3), // flag an account for ban at its Nth lock; an admin confirms
   supportEmail: str("SUPPORT_EMAIL", "support@example.com"),
 
+  // Section 7H: AI task workspace. Keys stay on the server (NFR-13).
+  ai: {
+    anthropicKey: str("ANTHROPIC_API_KEY"),
+    reviewProvider: str("REVIEW_PROVIDER", "anthropic").toLowerCase(), // provider for review calls (FR-92)
+    reviewApiKey: str("REVIEW_API_KEY"), // only for a non-Anthropic review provider
+    mock: bool("AI_MOCK", false), // every call goes to the mock adapter (tests/CI/dev without a key)
+    refusalFallback: bool("AI_REFUSAL_FALLBACK", true), // server-side fallbacks on supported models
+    retries: num("AI_JOB_RETRIES", 3), // NFR-14: 3 retries after the first attempt
+    retryBackoffMs: num("AI_RETRY_BACKOFF_MS", 5000), // exponential: 5 s, 10 s, 20 s
+    jobTimeoutMs: num("AI_JOB_TIMEOUT_MS", 10 * MIN), // NFR-14: 10 minutes
+    workerConcurrency: num("AI_WORKER_CONCURRENCY", 4),
+    reviewEffort: str("AI_REVIEW_EFFORT", "medium") as "low" | "medium" | "high",
+    dailyTaskLimit: num("AI_DAILY_TASK_LIMIT", 20), // FR-88 default per expert
+    monthlyBudget: num("AI_MONTHLY_BUDGET", 100), // FR-88 default global budget
+    budgetCurrency: (str("AI_BUDGET_CURRENCY", "USD").toUpperCase() === "INR" ? "INR" : "USD") as "USD" | "INR",
+    usdToInr: num("AI_USD_TO_INR", 84),
+    limitTimeZone: str("AI_LIMIT_TIMEZONE", "Asia/Kolkata"), // "today" for the daily limit
+    taskCreatePerMin: num("RL_TASK_CREATE_PER_MIN", 10),
+    pricingJson: str("AI_PRICING_JSON"), // optional overrides: {"model": {"in": 4, "out": 20}}
+    defaults: {
+      generationModel: str("AI_DEFAULT_GENERATION_MODEL", "claude-opus-5-5"),
+      reviewModel: str("AI_DEFAULT_REVIEW_MODEL", "claude-sonnet-5-5"),
+      effort: str("AI_DEFAULT_EFFORT", "high") as "low" | "medium" | "high",
+      maxOutputTokens: num("AI_DEFAULT_MAX_OUTPUT_TOKENS", 64000),
+    },
+  },
+
   admin: {
     issuer: str("ADMIN_2FA_ISSUER", "SolutionHub"),
     mfaValidMs: num("ADMIN_MFA_VALID_HOURS", 12) * HOUR,

@@ -5,6 +5,7 @@ import type { DeviceContext } from "./device-binding";
 import { ServiceError } from "./errors";
 import { presentedDeviceToken } from "./device";
 import { requireAdmin } from "./admin";
+import { getCurrentSession } from "./session";
 import { audit } from "./audit";
 import { ipFromHeaders } from "./client-ip";
 import { checkIp } from "./ip-intel";
@@ -131,4 +132,22 @@ export async function idParam(ctx: { params: Promise<{ id: string }> }) {
   const id = Number((await ctx.params).id);
   if (!Number.isInteger(id) || id <= 0) throw new ServiceError(400, "BAD_ID", "Invalid id.");
   return id;
+}
+
+// ---------- expert (task workspace) routes ----------
+
+
+/** FR-91: task routes need a valid session on the bound device; writes need a same-site Origin. */
+export async function expertRequest(req: Request) {
+  if (req.method !== "GET") {
+    const csrf = checkOrigin(req);
+    if (csrf) throw new ServiceError(403, "CSRF", "Request origin not allowed.");
+  }
+  const session = await getCurrentSession();
+  if (!session) throw new ServiceError(401, "UNAUTHENTICATED", "Log in first.");
+  return { session, ip: ipFromHeaders(req.headers) };
+}
+
+export async function taskIdParam(ctx: { params: Promise<{ id: string }> }) {
+  return (await ctx.params).id;
 }

@@ -4,14 +4,19 @@ Problems, explanations and golden solutions, behind the **Single-Device Account 
 every account is created by an admin, works on exactly one browser, and locks the moment
 it's used anywhere else. Logins from VPNs, proxies, Tor and data centres are refused.
 
-Spec: BRD *Single-Device Account Lock System* v1.1. Build decisions:
+Logged-in experts also get a **task workspace** (BRD v1.2 §7H): enter a Task ID, Claude drafts
+the work in the background and streams it to the page, the expert pastes their own response and a
+second model reviews it.
+
+Spec: BRD *Single-Device Account Lock System* v1.2 ([`docs/BRD-Single-Device-Account-Lock.md`](docs/BRD-Single-Device-Account-Lock.md)). Build decisions:
 [`docs/sdal-implementation-plan.md`](docs/sdal-implementation-plan.md). Status of every
 requirement: [`docs/sdal-final-report.md`](docs/sdal-final-report.md).
 
 ## Stack
 
 Next.js 16 (App Router, Route Handlers, `src/proxy.ts`) · PostgreSQL 16 · Redis 7 ·
-argon2id · SSE for force logout · Vitest + Playwright.
+argon2id · SSE for force logout and task streaming · BullMQ worker + Anthropic SDK ·
+Vitest + Playwright.
 
 ## Run it locally
 
@@ -22,8 +27,13 @@ npm install
 cp .env.example .env.local          # defaults work for local dev
 docker compose up -d --wait         # Postgres on :54329, Redis on :63799
 npm run db:migrate
-npm run dev                         # http://localhost:3000
+npm run db:seed                     # "General task – v1" prompt template
+npm run dev                         # http://localhost:3000 + the AI worker
 ```
+
+`npm run dev` starts the web server and the AI job worker together (`npm run worker` runs the
+worker alone). `.env.example` sets `AI_MOCK=true`, so tasks use a built-in mock model and no API
+key is needed. To use Claude, set `AI_MOCK=false` and `ANTHROPIC_API_KEY`.
 
 ### Create the first admin
 
@@ -64,6 +74,9 @@ Every setting is in [`.env.example`](.env.example) with its default. Before goin
 | `MAIL_DRIVER=resend` or `smtp` | Real email delivery. |
 | `CAPTCHA_PROVIDER=turnstile` + keys | The default `mock` CAPTCHA is a plain checkbox for development. Set this **before** `npm run build`: login and request-access pages are prerendered with it. |
 | HTTPS | Terminate TLS in front of the app; HSTS is sent in production. |
+| `ANTHROPIC_API_KEY`, `AI_MOCK=false` | Task workspace. The key stays in server env only (never sent to browsers or logged). Production refuses to start with `AI_MOCK=true`. |
+| `AI_MONTHLY_BUDGET`, `AI_DAILY_TASK_LIMIT` | Starting AI limits; admins change them under **Admin → AI usage**. |
+| AI worker | Run `npm run worker` next to the app (the production compose file has a `worker` service). Without it, tasks stay `QUEUED`. |
 
 Always start the app with `npm start` (production) or `npm run dev`. Both run `server.mjs`, which
 works out the client IP and strips every client-supplied forwarding header. Plain `next start`
@@ -76,15 +89,16 @@ expired codes, links and sessions.
 
 ```bash
 npm test                    # everything below, in order
-npm run test:unit           # 60 service/unit tests against real Postgres + Redis
+npm run test:unit           # 78 service/unit tests against real Postgres + Redis
                             #   RUN_NETWORK_TESTS=1 adds 2 live Cloudflare Turnstile checks
 npm run build
-npm run test:integration    # 44 HTTP tests: every API endpoint + security/production checks
-npm run test:e2e            # 19 Playwright tests: AC-01..AC-21 in real browsers
+npm run test:integration    # 66 HTTP tests: every API endpoint + security/production checks
+npm run test:e2e            # 32 Playwright tests: AC-01..AC-32 in real browsers
 ```
 
 Suites use their own databases (`sdal_unit`, `sdal_test`, `sdal_e2e`) and Redis DBs 1–3, the
-mock IP provider, the mock CAPTCHA and the console mailer, so they never call paid APIs.
+mock IP provider, the mock CAPTCHA, the console mailer and the mock AI adapter (`AI_MOCK=true`), so
+they never call paid APIs. Each suite starts its own AI worker.
 `docker compose up -d` must be running.
 
 ## API
@@ -102,6 +116,8 @@ BRD §8.4 paths are served under `/api`:
 | `GET /admin/locks` · `POST /admin/locks/{id}/resolve` | `/api/admin/locks…` |
 | `GET/POST/DELETE /admin/ip-rules` · `GET /admin/audit` | `/api/admin/ip-rules` · `/api/admin/audit` |
 | (2FA) | `GET /api/admin/2fa/setup` · `POST /api/admin/2fa/verify` |
+| (tasks, §7H) | `GET/POST /api/tasks` · `GET/PATCH /api/tasks/{id}` · `GET /api/tasks/{id}/events` (SSE) · `POST /api/tasks/{id}/responses` · `…/regenerate` · `…/cancel` · `…/retry` · `GET /api/task-templates` |
+| (admin AI) | `GET/POST/PUT /api/admin/prompt-templates` · `GET /api/admin/ai-usage` · `GET/PUT /api/admin/usage-limits` |
 
 Responses are JSON: success has `ok: true`; errors are `{ code, error, fields? }` with the BRD
 status codes (401, 403 `IP_BLOCKED`, 423 `ACCOUNT_LOCKED`, 429). Every POST needs a same-site
@@ -112,13 +128,16 @@ status codes (401, 403 `IP_BLOCKED`, 423 `ACCOUNT_LOCKED`, 429). Every POST need
 ```
 db/migrations/           SQL migrations (npm run db:migrate)
 server.mjs, server/       app server: client-IP resolution (NFR-02), production env guard
-scripts/                 migrate, create-admin, cleanup, scheduler
+scripts/                 migrate, seed, create-admin, cleanup, scheduler, dev (app + worker)
 deploy/                  nginx (Cloudflare-only, real IP), backup/restore, compose.sh
 Dockerfile, docker-compose.prod.yml   production image and stack
 src/proxy.ts             token refresh + IP re-check before every request
 src/lib/                 services: auth-service, device-binding, session, provisioning,
                          ip-intel, rate-limit, otp, password, mailer, admin-service, …
+src/lib/ai/              AI providers: anthropic, mock, pricing
+src/lib/tasks/           task service, queue, runner, limits, templates, live events, admin usage
+src/worker/              BullMQ worker (npm run worker)
 src/app/api/             Route Handlers for BRD §8.4
-src/app/(pages)          home, login, request-access, set/forgot/reset-password, locked, blocked, admin
+src/app/(pages)          home, login, request-access, set/forgot/reset-password, locked, blocked, admin, tasks
 tests/unit|integration|e2e
 ```

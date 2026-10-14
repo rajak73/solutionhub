@@ -16,6 +16,7 @@ const GOOD = {
   CAPTCHA_PROVIDER: "turnstile",
   TURNSTILE_SITE_KEY: "s",
   TURNSTILE_SECRET_KEY: "t",
+  ANTHROPIC_API_KEY: "sk-ant-x",
 };
 
 describe("production start-up guard", () => {
@@ -39,6 +40,9 @@ describe("production start-up guard", () => {
     expect(problems.join("\n")).toMatch(/https/);
     expect(problems.join("\n")).toMatch(/example\.com/);
     expect(productionEnvProblems({ ...GOOD, CAPTCHA_PROVIDER: "turnstile", TURNSTILE_SECRET_KEY: "" }).join()).toMatch(/TURNSTILE/);
+    // section 7H: AI key required, mock AI refused
+    expect(productionEnvProblems({ ...GOOD, ANTHROPIC_API_KEY: "" }).join()).toMatch(/ANTHROPIC_API_KEY/);
+    expect(productionEnvProblems({ ...GOOD, AI_MOCK: "true" }).join()).toMatch(/AI_MOCK/);
   });
   it("test mode only relaxes the provider checks, never TRUSTED_IP_HEADER", () => {
     expect(productionEnvProblems({ ...GOOD, SDAL_TEST_MODE: "true", MAIL_DRIVER: "console", CAPTCHA_PROVIDER: "mock" })).toEqual([]);

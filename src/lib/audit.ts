@@ -32,7 +32,15 @@ export type AuditEvent =
   | "SETUP_LINK_SENT"
   | "PASSWORD_SET"
   | "PASSWORD_RESET_REQUESTED"
-  | "PASSWORD_RESET";
+  | "PASSWORD_RESET"
+  | "TASK_CREATED"
+  | "TASK_GENERATED"
+  | "TASK_REVIEWED"
+  | "TASK_FAILED"
+  | "TASK_CANCELLED"
+  | "TEMPLATE_CHANGED"
+  | "LIMIT_CHANGED"
+  | "AI_BUDGET_ALERT";
 
 export async function audit(
   event: AuditEvent,

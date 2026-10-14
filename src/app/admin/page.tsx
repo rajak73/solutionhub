@@ -32,6 +32,7 @@ import { config } from "@/lib/config";
 import { totpUri } from "@/lib/totp";
 import { describeUserAgent } from "@/lib/ua";
 import { ActionForm } from "./action-form";
+import { AiUsage, BudgetBanner, Templates, WorkerHealthCard } from "./ai-sections";
 import { TotpCodeForm } from "./mfa-forms";
 
 export const metadata: Metadata = { title: "Admin" };
@@ -42,6 +43,8 @@ const TABS = [
   { id: "create", label: "Add account" },
   { id: "locks", label: "Locked accounts" },
   { id: "users", label: "Users" },
+  { id: "templates", label: "Prompt templates" },
+  { id: "ai", label: "AI usage" },
   { id: "ip", label: "IP rules" },
   { id: "audit", label: "Audit log" },
   { id: "outbox", label: "Email outbox" },
@@ -90,6 +93,8 @@ async function AdminContent({ searchParams }: { searchParams: Promise<Search> })
         <p className="text-sm text-muted">Signed in as {gate.admin.email} · 2FA verified</p>
       </div>
 
+      <BudgetBanner />
+
       <nav className="mt-6 flex gap-1 overflow-x-auto border-b border-border" aria-label="Admin sections">
         {TABS.map((t) => (
           <Link
@@ -117,6 +122,8 @@ async function AdminContent({ searchParams }: { searchParams: Promise<Search> })
         {tab === "ip" && <IpRules />}
         {tab === "audit" && <Audit userId={sp.userId ?? ""} event={sp.event ?? ""} />}
         {tab === "outbox" && <Outbox />}
+        {tab === "templates" && <Templates />}
+        {tab === "ai" && <AiUsage />}
       </div>
     </>
   );
@@ -182,6 +189,7 @@ function Overview({ m }: { m: Awaited<ReturnType<typeof overviewMetrics>> }) {
           </Link>
         )}
       </div>
+      <WorkerHealthCard />
       <p className="text-sm text-muted">Last 24 hours</p>
       <div className="grid grid-cols-2 gap-4 md:grid-cols-3">
         {stats.map((s) => (

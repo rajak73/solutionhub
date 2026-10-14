@@ -66,6 +66,15 @@ server {
     proxy_send_timeout 1h;
   }
 
+  # Task streams (FR-83, AC-25): long generations stream for minutes.
+  location ~ ^/api/tasks/[^/]+/events$ {
+    proxy_pass http://sdal_app;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 1h;
+    proxy_send_timeout 1h;
+  }
+
   location / {
     proxy_pass http://sdal_app;
     proxy_read_timeout 60s;

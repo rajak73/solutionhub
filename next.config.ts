@@ -33,6 +33,8 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  // BullMQ loads its Lua scripts from disk; keep it (and its Redis client) out of the bundle.
+  serverExternalPackages: ["bullmq", "ioredis"],
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

@@ -23,8 +23,9 @@ COPY --from=build /app/server ./server
 COPY --from=build /app/scripts ./scripts
 COPY --from=build /app/db ./db
 COPY --from=build /app/public ./public
-# FR-68 common-password list is read at runtime
-COPY --from=build /app/src/lib/data ./src/lib/data
+# Worker (src/worker, run with tsx) needs the TypeScript sources; also holds the FR-68 password list
+COPY --from=build /app/src ./src
+COPY --from=build /app/tsconfig.json ./
 USER app
 EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \

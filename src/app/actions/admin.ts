@@ -12,7 +12,10 @@ import {
   type Resolution,
 } from "@/lib/admin-service";
 import { getClientIp } from "@/lib/client-ip";
+import { one } from "@/lib/db";
 import { ServiceError } from "@/lib/errors";
+import { setUsageLimits } from "@/lib/tasks/admin-ai";
+import { createTemplate, updateTemplate, type TemplateInput } from "@/lib/tasks/templates";
 import {
   approveAccessRequest,
   createAccount as create,
@@ -137,5 +140,61 @@ export async function removeIpRule(_prev: AdminActionState, formData: FormData) 
   return run(async (adminId, ip) => {
     const r = await removeRule(Number(field(formData, "ruleId")), field(formData, "note"), adminId, ip);
     return `Removed ${r.type.toLowerCase()} rule ${r.cidr}.`;
+  });
+}
+
+// ---------- Phase 6: prompt templates (FR-82) and AI limits (FR-88) ----------
+
+
+function templateFromForm(formData: FormData): TemplateInput {
+  return {
+    name: field(formData, "name"),
+    taskType: field(formData, "taskType") || "general",
+    systemPrompt: String(formData.get("systemPrompt") ?? ""),
+    userPromptTemplate: String(formData.get("userPromptTemplate") ?? ""),
+    generationModel: field(formData, "generationModel"),
+    effort: field(formData, "effort"),
+    maxOutputTokens: Number(field(formData, "maxOutputTokens")),
+    reviewModel: field(formData, "reviewModel"),
+    reviewPrompt: String(formData.get("reviewPrompt") ?? ""),
+    isActive: formData.get("isActive") === "on",
+  };
+}
+
+export async function saveTemplate(_prev: AdminActionState, formData: FormData) {
+  return run(async (adminId, ip) => {
+    const familyId = Number(field(formData, "familyId"));
+    const t = templateFromForm(formData);
+    const note = field(formData, "note");
+    const row = familyId ? await updateTemplate(familyId, t, adminId, ip, note) : await createTemplate(t, adminId, ip, note);
+    return familyId ? `Saved “${row.name}” as version ${row.version}. Existing tasks keep their version.` : `Created “${row.name}”.`;
+  });
+}
+
+export async function setGlobalLimits(_prev: AdminActionState, formData: FormData) {
+  return run(async (adminId, ip) => {
+    const r = await setUsageLimits(
+      {
+        scope: "GLOBAL",
+        dailyTaskLimit: field(formData, "dailyTaskLimit") === "" ? undefined : Number(field(formData, "dailyTaskLimit")),
+        monthlyBudget: field(formData, "monthlyBudget") === "" ? undefined : Number(field(formData, "monthlyBudget")),
+        currency: field(formData, "currency") || undefined,
+        note: field(formData, "note"),
+      },
+      adminId,
+      ip,
+    );
+    return `Saved: ${"dailyTaskLimit" in r ? r.dailyTaskLimit : ""} tasks/day per expert, budget ${"monthlyBudget" in r ? r.monthlyBudget : ""} ${"currency" in r ? r.currency : ""}/month.`;
+  });
+}
+
+export async function setUserLimit(_prev: AdminActionState, formData: FormData) {
+  return run(async (adminId, ip) => {
+    const email = field(formData, "email").toLowerCase();
+    const user = await one<{ id: number }>("SELECT id FROM users WHERE email = $1", [email]);
+    if (!user) throw new ServiceError(404, "NOT_FOUND", "No account with that email.");
+    const raw = field(formData, "dailyTaskLimit");
+    await setUsageLimits({ scope: "USER", userId: user.id, dailyTaskLimit: raw === "" ? null : Number(raw), note: field(formData, "note") }, adminId, ip);
+    return raw === "" ? `${email} is back on the default daily limit.` : `${email}: ${raw} tasks/day.`;
   });
 }

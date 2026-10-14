@@ -17,6 +17,15 @@ const base = {
   BAN_FLAG_AFTER_LOCKS: "3",
   SUPPORT_EMAIL: "help@sdal.test",
   MAIL_FROM: "SolutionHub <no-reply@sdal.test>",
+  // Section 7H: mock AI only, never a paid API in tests. The key is a sentinel AC-32 searches for.
+  AI_MOCK: "true",
+  ANTHROPIC_API_KEY: "sk-ant-test-SENTINEL-KEY-must-never-leak",
+  AI_DEFAULT_GENERATION_MODEL: "mock-fast",
+  AI_DEFAULT_REVIEW_MODEL: "mock-fast",
+  AI_RETRY_BACKOFF_MS: "150",
+  AI_DAILY_TASK_LIMIT: "20",
+  AI_MONTHLY_BUDGET: "100",
+  RL_TASK_CREATE_PER_MIN: "1000",
 };
 
 export const UNIT_ENV = {

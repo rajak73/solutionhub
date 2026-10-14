@@ -1,4 +1,7 @@
 import type { Metadata } from "next";
+import { connection } from "next/server";
+import { Suspense } from "react";
+import { config } from "@/lib/config";
 import { SITE_NAME } from "@/lib/site";
 
 export const metadata: Metadata = { title: "Privacy notice" };
@@ -38,6 +41,10 @@ export default function PrivacyPage() {
         your IP address with an IP-intelligence service and our own lists before checking your password.
       </Section>
 
+      <Suspense fallback={null}>
+        <AiProviders />
+      </Suspense>
+
       <Section title="How long we keep it">
         Security records (logins, locks and admin actions) are kept for 12 months and then deleted. Your device
         record is kept while your account exists, or until an admin resets it.
@@ -58,3 +65,22 @@ function Section({ title, children }: { title: string; children: React.ReactNode
     </section>
   );
 }
+
+// NFR-15 (DPDP Act): name the AI providers that receive expert input. Read at request time.
+async function AiProviders() {
+  await connection();
+  const review = config.ai.reviewProvider === "anthropic" ? "Anthropic" : config.ai.reviewProvider;
+  return (
+    <Section title="AI providers in the task workspace">
+      <p>
+        When you work on a task, the Task ID and the template&apos;s instructions are sent to <strong>Anthropic</strong> (Claude) to
+        produce a draft. When you submit a response, your response and the draft are sent to <strong>{review}</strong> for review.
+      </p>
+      <p className="mt-2">
+        We use paid API plans only. Under those terms, the providers do not use your submitted data to train their models. We send
+        only what the task needs; your private notes are never sent. Drafts, responses and reviews are kept in your task history.
+      </p>
+    </Section>
+  );
+}
+

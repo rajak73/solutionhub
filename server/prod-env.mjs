@@ -29,6 +29,11 @@ export function productionEnvProblems(env) {
   if (captcha === "turnstile" && (!v("TURNSTILE_SITE_KEY") || !v("TURNSTILE_SECRET_KEY"))) {
     problems.push("CAPTCHA_PROVIDER=turnstile needs TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY.");
   }
+  // Section 7H (NFR-13): the AI key lives only in server env; mock AI is for tests.
+  if (v("AI_MOCK") === "true") problems.push("AI_MOCK=true is for development and tests only.");
+  if (!v("ANTHROPIC_API_KEY")) problems.push("ANTHROPIC_API_KEY is not set (task workspace).");
+  const review = (v("REVIEW_PROVIDER") || "anthropic").toLowerCase();
+  if (review !== "anthropic") problems.push(`REVIEW_PROVIDER=${review} has no adapter installed yet; use anthropic.`);
   if (v("SUPPORT_EMAIL").endsWith("@example.com") || v("MAIL_FROM").includes("example.com")) {
     problems.push("SUPPORT_EMAIL / MAIL_FROM still use example.com.");
   }

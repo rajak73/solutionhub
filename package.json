@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "node server.mjs --dev",
+    "dev": "node scripts/dev.mjs",
     "build": "next build",
     "start": "NODE_ENV=production node server.mjs",
     "lint": "eslint",
@@ -14,10 +14,14 @@
     "test:e2e": "playwright test",
     "test": "npm run test:unit && npm run build && npm run test:integration && npm run test:e2e",
     "db:cleanup": "node scripts/cleanup.mjs",
-    "scheduler": "node scripts/scheduler.mjs"
+    "scheduler": "node scripts/scheduler.mjs",
+    "worker": "node --conditions=react-server --import tsx src/worker/main.ts",
+    "db:seed": "node scripts/seed.mjs"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.133.0",
     "@node-rs/argon2": "^2.2.2",
+    "bullmq": "^6.3.14",
     "ioredis": "^6.0.0",
     "next": "16.4.0",
     "nodemailer": "^10.1.0",
@@ -25,7 +29,8 @@
     "qrcode": "^1.5.4",
     "react": "19.3.0",
     "react-dom": "19.3.0",
-    "server-only": "^0.0.1"
+    "server-only": "^0.0.1",
+    "tsx": "^4.23.15"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.0",

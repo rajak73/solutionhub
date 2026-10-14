@@ -6,7 +6,8 @@ import { E2E_ENV, E2E_PORT } from "../setup/env";
 
 export const BASE = `http://localhost:${E2E_PORT}`;
 pg.types.setTypeParser(pg.types.builtins.INT8, (v) => Number(v));
-export const db = new pg.Pool({ connectionString: E2E_ENV.DATABASE_URL, max: 3 });
+// Shared by every spec file in the worker process; idle connections let the process exit, so no spec ends it.
+export const db = new pg.Pool({ connectionString: E2E_ENV.DATABASE_URL, max: 3, allowExitOnIdle: true });
 export const PASSWORD = "purple-Tiger-Lamp-77";
 
 export const UA = {
@@ -66,7 +67,14 @@ export const auditCount = async (email: string, event: string) =>
 
 /** Waits for hydration so client handlers are attached before typing. */
 export async function open(page: Page, path: string) {
-  await page.goto(path, { waitUntil: "load" });
+  try {
+    await page.goto(path, { waitUntil: "load" });
+  } catch (err) {
+    // The app may navigate on its own at the same moment (e.g. the session watcher after logout).
+    if (!String(err).includes("interrupted by another navigation")) throw err;
+    await page.waitForLoadState("load");
+    await page.goto(path, { waitUntil: "load" });
+  }
   await page.waitForTimeout(400);
 }
 
