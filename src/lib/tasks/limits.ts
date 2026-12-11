@@ -105,7 +105,9 @@ export async function assertBudget(client: Q = pool) {
 export async function assertCanGenerate(client: pg.PoolClient, userId: number) {
   await client.query("SELECT pg_advisory_xact_lock(7741, $1::int)", [userId]);
   await assertBudget(client);
-  const [limit, used] = await Promise.all([dailyLimitFor(userId, client), dailyUsed(userId, client)]);
+  // One pg client runs one query at a time; issuing two at once is deprecated in pg >= 8.13.
+  const limit = await dailyLimitFor(userId, client);
+  const used = await dailyUsed(userId, client);
   if (used >= limit) {
     throw new ServiceError(
       429,
