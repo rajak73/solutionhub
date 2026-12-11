@@ -44,22 +44,34 @@ async function callAi(
   const cancel = new AbortController();
   const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(config.ai.jobTimeoutMs)]);
 
+  // Reset before any timer starts, so a Redis failure here can't leave intervals running forever.
+  await resetLive(opts.taskId, opts.kind, opts.itemId);
+
   // Coalesce tiny text deltas so we publish a few events per second, not hundreds.
+  // Live streaming is best-effort: a failed Redis write must never break the chain (every later
+  // flush would be skipped) or stop the call from being recorded in `ai_calls` below.
   let pending = "";
   let flushing: Promise<void> = Promise.resolve();
   const flush = () => {
     if (!pending) return flushing;
     const text = pending;
     pending = "";
-    flushing = flushing.then(() => appendLive(opts.taskId, opts.kind, opts.itemId, text));
+    flushing = flushing
+      .then(() => appendLive(opts.taskId, opts.kind, opts.itemId, text))
+      .catch((err) => console.error(`[runner] live stream write failed for ${opts.kind} ${opts.itemId}:`, err));
     return flushing;
   };
   const flushTimer = setInterval(flush, FLUSH_MS);
-  const cancelTimer = setInterval(async () => {
-    if (await redis.exists(cancelKey(opts.kind, opts.itemId))) cancel.abort(new Error("cancelled"));
+  // A Redis error inside a timer would otherwise be an unhandled rejection and crash the worker.
+  const cancelTimer = setInterval(() => {
+    redis
+      .exists(cancelKey(opts.kind, opts.itemId))
+      .then((found) => {
+        if (found) cancel.abort(new Error("cancelled"));
+      })
+      .catch((err) => console.error(`[runner] cancel check failed for ${opts.kind} ${opts.itemId}:`, err));
   }, CANCEL_POLL_MS);
 
-  await resetLive(opts.taskId, opts.kind, opts.itemId);
   const started = Date.now();
   let result: AiResult | undefined;
   let error: AiCallError | undefined;
