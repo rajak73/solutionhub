@@ -59,7 +59,8 @@ Must-fill values: `SDAL_DOMAIN`, `APP_URL`, `SUPPORT_EMAIL`, `POSTGRES_PASSWORD`
 `IPQS_API_KEY`, `RESEND_API_KEY`, `MAIL_FROM`, `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`.
 
 The app **refuses to start** if anything production needs is missing or left on a development value,
-and prints the list. Don't set `SDAL_TEST_MODE` in production.
+and prints the list. Don't set `SDAL_TEST_MODE` in production: it is refused unless `APP_URL` is a
+localhost address. `TRUSTED_PROXY_CIDRS` is required too (`docker-compose.prod.yml` sets it to Nginx's address).
 
 ## 4. Cloudflare
 

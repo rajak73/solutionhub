@@ -4,6 +4,7 @@ import { nextDailyRun } from "../../server/schedule.mjs";
 
 const GOOD = {
   TRUSTED_IP_HEADER: "x-real-ip",
+  TRUSTED_PROXY_CIDRS: "172.28.0.10/32",
   DATABASE_URL: "postgres://x",
   REDIS_URL: "redis://x",
   APP_URL: "https://solutionhub.in",
@@ -45,8 +46,18 @@ describe("production start-up guard", () => {
     expect(productionEnvProblems({ ...GOOD, AI_MOCK: "true" }).join()).toMatch(/AI_MOCK/);
   });
   it("test mode only relaxes the provider checks, never TRUSTED_IP_HEADER", () => {
-    expect(productionEnvProblems({ ...GOOD, SDAL_TEST_MODE: "true", MAIL_DRIVER: "console", CAPTCHA_PROVIDER: "mock" })).toEqual([]);
-    expect(productionEnvProblems({ ...GOOD, SDAL_TEST_MODE: "true", TRUSTED_IP_HEADER: "" }).join()).toMatch(/TRUSTED_IP_HEADER/);
+    const local = { ...GOOD, APP_URL: "http://localhost:3200", SDAL_TEST_MODE: "true" };
+    expect(productionEnvProblems({ ...local, MAIL_DRIVER: "console", CAPTCHA_PROVIDER: "mock" })).toEqual([]);
+    expect(productionEnvProblems({ ...local, TRUSTED_IP_HEADER: "" }).join()).toMatch(/TRUSTED_IP_HEADER/);
+  });
+  it("refuses test mode on a real (non-localhost) APP_URL", () => {
+    const problems = productionEnvProblems({ ...GOOD, SDAL_TEST_MODE: "true", MAIL_DRIVER: "console" }).join();
+    expect(problems).toMatch(/SDAL_TEST_MODE=true is only allowed when APP_URL is localhost/);
+    expect(productionEnvProblems({ ...GOOD, SDAL_TEST_MODE: "true", APP_URL: "http://127.0.0.1:3000" })).toEqual([]);
+  });
+  it("requires valid TRUSTED_PROXY_CIDRS alongside TRUSTED_IP_HEADER", () => {
+    expect(productionEnvProblems({ ...GOOD, TRUSTED_PROXY_CIDRS: "" }).join()).toMatch(/TRUSTED_PROXY_CIDRS is not set/);
+    expect(productionEnvProblems({ ...GOOD, TRUSTED_PROXY_CIDRS: "not-an-ip" }).join()).toMatch(/not an IP or CIDR/);
   });
 });
 

@@ -69,7 +69,7 @@ Every setting is in [`.env.example`](.env.example) with its default. Before goin
 
 | Setting | Why |
 | --- | --- |
-| `TRUSTED_IP_HEADER` | **Required in production** (the server refuses to start without it), e.g. `cf-connecting-ip`. Optionally pin your proxies with `TRUSTED_PROXY_CIDRS`. |
+| `TRUSTED_IP_HEADER` | **Required in production** (the server refuses to start without it), e.g. `cf-connecting-ip`. Production also requires `TRUSTED_PROXY_CIDRS` (the proxy addresses allowed to send that header). |
 | `IP_PROVIDER=ipqs` + `IPQS_API_KEY` | ip-api.com (the default) is free for non-commercial use only and misses residential proxies. |
 | `MAIL_DRIVER=resend` or `smtp` | Real email delivery. |
 | `CAPTCHA_PROVIDER=turnstile` + keys | The default `mock` CAPTCHA is a plain checkbox for development. Set this **before** `npm run build`: login and request-access pages are prerendered with it. |
@@ -89,7 +89,7 @@ expired codes, links and sessions.
 
 ```bash
 npm test                    # everything below, in order
-npm run test:unit           # 78 service/unit tests against real Postgres + Redis
+npm run test:unit           # 83 service/unit tests against real Postgres + Redis
                             #   RUN_NETWORK_TESTS=1 adds 2 live Cloudflare Turnstile checks
 npm run build
 npm run test:integration    # 66 HTTP tests: every API endpoint + security/production checks
@@ -100,6 +100,10 @@ Suites use their own databases (`sdal_unit`, `sdal_test`, `sdal_e2e`) and Redis 
 mock IP provider, the mock CAPTCHA, the console mailer and the mock AI adapter (`AI_MOCK=true`), so
 they never call paid APIs. Each suite starts its own AI worker.
 `docker compose up -d` must be running.
+
+CI (`.github/workflows/ci.yml`) runs lint, unit tests, the build, `tsc --noEmit` and the
+integration tests on every push and pull request, with Postgres and Redis as service containers.
+The Playwright suite runs when the workflow is started by hand (Actions → CI → Run workflow).
 
 ## API
 
