@@ -44,7 +44,8 @@ export function str(body: Record<string, unknown>, key: string, max = 500) {
  */
 export function checkOrigin(req: Request): NextResponse | null {
   const origin = req.headers.get("origin");
-  const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host");
+  // Behind more than one proxy X-Forwarded-Host can be a list; the first entry is the host the browser used.
+  const host = (req.headers.get("x-forwarded-host") ?? req.headers.get("host"))?.split(",")[0]?.trim();
   try {
     if (origin && host && new URL(origin).host === host) return null;
   } catch {}

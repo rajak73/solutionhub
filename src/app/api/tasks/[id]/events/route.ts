@@ -24,32 +24,44 @@ export async function GET(request: Request, ctx: RouteContext<"/api/tasks/[id]/e
   const stream = new ReadableStream({
     async start(controller) {
       let closed = false;
-      const send = (event: string, data: unknown) => {
-        if (!closed) controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
-      };
-      // Subscribe first, then snapshot: the client dedupes deltas by offset, so nothing is lost.
-      const offTask = await subscribe(channel(task.id), (raw) => {
-        try {
-          const e = JSON.parse(raw) as { type: string };
-          send(e.type, e);
-        } catch {}
-      });
-      const offRevoke = await subscribe(`revoke:${info.sid}`, (reason) => {
-        send("force_logout", { reason });
-        cleanup();
-      });
-      const ping = setInterval(() => !closed && controller.enqueue(encoder.encode(": ping\n\n")), PING_MS);
+      // Everything to undo on close. Registered as soon as it exists, so a client that disconnects
+      // while we are still subscribing (the abort fires before we'd otherwise listen) leaks nothing.
+      const disposers: Array<() => void> = [];
       cleanup = () => {
         if (closed) return;
         closed = true;
-        offTask();
-        offRevoke();
-        clearInterval(ping);
+        for (const dispose of disposers.splice(0)) dispose();
         try {
           controller.close();
         } catch {}
       };
-      request.signal.addEventListener("abort", () => cleanup());
+      request.signal.addEventListener("abort", () => cleanup(), { once: true });
+      if (request.signal.aborted) return cleanup();
+
+      const send = (event: string, data: unknown) => {
+        if (!closed) controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      };
+      /** Keeps an unsubscribe function, or runs it at once if the stream closed while we awaited. */
+      const keep = (dispose: () => void) => (closed ? dispose() : disposers.push(dispose));
+
+      // Subscribe first, then snapshot: the client dedupes deltas by offset, so nothing is lost.
+      keep(
+        await subscribe(channel(task.id), (raw) => {
+          try {
+            const e = JSON.parse(raw) as { type: string };
+            send(e.type, e);
+          } catch {}
+        }),
+      );
+      keep(
+        await subscribe(`revoke:${info.sid}`, (reason) => {
+          send("force_logout", { reason });
+          cleanup();
+        }),
+      );
+      if (closed) return;
+      const ping = setInterval(() => !closed && controller.enqueue(encoder.encode(": ping\n\n")), PING_MS);
+      disposers.push(() => clearInterval(ping));
 
       controller.enqueue(encoder.encode("retry: 2000\n\n"));
       const ended = await sessionEndReason(info.sid);
@@ -58,6 +70,7 @@ export async function GET(request: Request, ctx: RouteContext<"/api/tasks/[id]/e
         return cleanup();
       }
       const fresh = await getOwnedTask(info.uid, id);
+      if (closed) return;
       send("snapshot", { status: fresh?.status ?? task.status, live: await liveSnapshot(task.id) });
     },
     cancel() {

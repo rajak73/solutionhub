@@ -1,5 +1,16 @@
 // Go-live guard: in production, refuse to start with a missing key or a dev-only setting.
 // Returns a list of problems (empty = OK). Used by server.mjs and the tests.
+import { parseTrustedProxies } from "./client-ip.mjs";
+
+/** True when APP_URL points at a loopback host (the only place SDAL_TEST_MODE may run). */
+function isLocalUrl(url) {
+  try {
+    const host = new URL(url).hostname.replace(/^\[|\]$/g, "");
+    return host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127\./.test(host);
+  } catch {
+    return false;
+  }
+}
 
 export function productionEnvProblems(env) {
   const problems = [];
@@ -11,7 +22,25 @@ export function productionEnvProblems(env) {
   for (const k of ["DATABASE_URL", "REDIS_URL", "APP_URL", "MAIL_FROM", "SUPPORT_EMAIL"]) {
     if (!v(k)) problems.push(`${k} is not set.`);
   }
-  if (testMode) return problems;
+  // TRUSTED_PROXY_CIDRS must always parse; a typo would otherwise only surface as a crash later.
+  try {
+    parseTrustedProxies(v("TRUSTED_PROXY_CIDRS"));
+  } catch (err) {
+    problems.push(err.message);
+  }
+  if (testMode) {
+    // Test mode turns off every provider check below, so it may only run against a local APP_URL.
+    if (v("APP_URL") && !isLocalUrl(v("APP_URL"))) {
+      problems.push("SDAL_TEST_MODE=true is only allowed when APP_URL is localhost; never set it on a real deployment.");
+    }
+    return problems;
+  }
+
+  // With a trusted IP header, pin the proxies allowed to set it. Otherwise anyone who reaches the
+  // app port directly can spoof the header and dodge the IP lock and rate limits.
+  if (v("TRUSTED_IP_HEADER") && !v("TRUSTED_PROXY_CIDRS")) {
+    problems.push("TRUSTED_PROXY_CIDRS is not set: list the proxy addresses allowed to send TRUSTED_IP_HEADER (see DEPLOY.md).");
+  }
 
   if (v("APP_URL") && !v("APP_URL").startsWith("https://")) problems.push("APP_URL must start with https:// (links in emails).");
 
