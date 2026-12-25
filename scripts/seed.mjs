@@ -23,7 +23,7 @@ try {
         "General task – v1",
         // Placeholder prompts: replace them in Admin → Prompt templates.
         "You are a careful subject-matter assistant helping an expert prepare a task. Write a clear, well-structured draft the expert will review and edit. Show your reasoning step by step and flag anything you are unsure about.",
-        "Task ID: {{task_id}}\n\nPrepare a complete first draft for this task.",
+        "Task ID: {{task_id}}\n\n<task_brief>\n{{task_brief}}\n</task_brief>\n\nPrepare a complete first draft for this task. If the brief is empty or unclear, say what you need before guessing.",
         env("AI_DEFAULT_GENERATION_MODEL", "claude-opus-5-5"),
         env("AI_DEFAULT_EFFORT", "high"),
         Number(env("AI_DEFAULT_MAX_OUTPUT_TOKENS", "64000")),

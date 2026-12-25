@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FormAlert } from "@/components/form";
+import { Markdown } from "@/components/markdown";
 import { StatusPill } from "@/components/tasks/status-pill";
 import { postJson } from "@/lib/api-client";
 
@@ -14,6 +16,7 @@ type Detail = {
   status: string;
   errorMessage: string | null;
   template: { name: string; version: number };
+  brief: string;
   generatedOutput: string | null;
   currentGeneration: number;
   generations: Generation[];
@@ -33,6 +36,7 @@ export function TaskWorkspace({ id }: { id: string }) {
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [shownVersion, setShownVersion] = useState<number | null>(null);
+  const reopened = useSearchParams().get("existing") === "1"; // FR-87: set by the New task dialog
 
   const refresh = useCallback(async () => {
     const res = await fetch(`/api/tasks/${id}`, { headers: { accept: "application/json" } });
@@ -99,8 +103,8 @@ export function TaskWorkspace({ id }: { id: string }) {
   const running = ["QUEUED", "GENERATING", "REVIEWING"].includes(status);
   const generating = status === "QUEUED" || status === "GENERATING";
   const viewing = detail.generations.find((g) => g.version === (shownVersion ?? detail.currentGeneration)) ?? detail.generations[0];
-  const draftText =
-    generating && viewing?.version === detail.currentGeneration ? (live?.kind === "generation" ? live.text : "") : (viewing?.output ?? "");
+  const streaming = generating && viewing?.version === detail.currentGeneration;
+  const draftText = streaming ? (live?.kind === "generation" ? live.text : "") : (viewing?.output ?? "");
 
   return (
     <>
@@ -134,6 +138,15 @@ export function TaskWorkspace({ id }: { id: string }) {
         </div>
       </div>
 
+      {reopened && (
+        <p className="mt-4 rounded-xl bg-subtle p-3.5 text-sm">You already had a task with this Task ID, so it opened as it was. Nothing in it was changed.</p>
+      )}
+      {detail.brief && (
+        <details className="mt-4 rounded-xl border border-border bg-card px-4 py-3">
+          <summary className="cursor-pointer text-sm font-semibold">Task brief</summary>
+          <p className="mt-2 max-h-60 overflow-y-auto text-sm whitespace-pre-wrap">{detail.brief}</p>
+        </details>
+      )}
       {note && running && <p className="mt-3 text-sm text-muted">{note}</p>}
       {status === "FAILED" && detail.errorMessage && (
         <p role="alert" data-testid="task-error" className="mt-4 rounded-xl border border-danger/30 bg-danger-soft p-3.5 text-sm text-danger">
@@ -166,9 +179,17 @@ export function TaskWorkspace({ id }: { id: string }) {
             </div>
           </div>
           {viewing && <p className="mt-1 text-xs text-muted">{viewing.model} · effort {viewing.effort}</p>}
-          <div className="mt-4 max-h-[60vh] min-h-40 overflow-y-auto rounded-xl bg-subtle p-4 text-[15px] leading-relaxed whitespace-pre-wrap" data-testid="draft">
-            {draftText || (generating ? <span className="text-muted">Claude is thinking…</span> : <span className="text-muted">No output.</span>)}
-            {generating && draftText && <span className="ml-0.5 inline-block h-4 w-2 animate-pulse bg-foreground/60 align-middle" aria-hidden="true" />}
+          <div className={`mt-4 max-h-[60vh] min-h-40 overflow-y-auto rounded-xl bg-subtle p-4 text-[15px] leading-relaxed ${streaming ? "whitespace-pre-wrap" : ""}`} data-testid="draft">
+            {!draftText ? (
+              <span className="text-muted">{generating ? "Claude is thinking…" : "No output."}</span>
+            ) : streaming ? (
+              <>
+                {draftText}
+                <span className="ml-0.5 inline-block h-4 w-2 animate-pulse bg-foreground/60 align-middle" aria-hidden="true" />
+              </>
+            ) : (
+              <Markdown text={draftText} />
+            )}
           </div>
           {viewing?.truncated && <p className="mt-2 text-xs text-gold">This draft hit the maximum length and may be cut off.</p>}
           {viewing?.status === "FAILED" && viewing.error && <p className="mt-2 text-xs text-danger">{viewing.error}</p>}
@@ -197,13 +218,16 @@ export function TaskWorkspace({ id }: { id: string }) {
                     <h3 className="text-sm font-semibold">Review · {r.reviewModel}</h3>
                     {r.review && <CopyButton text={r.review} />}
                   </div>
-                  <div className="mt-2 max-h-80 overflow-y-auto rounded-xl bg-violet-soft p-3 text-sm whitespace-pre-wrap" data-testid="review">
-                    {r.review ??
-                      (r.status === "RUNNING" || r.status === "QUEUED"
-                        ? (live?.kind === "review" && live.itemId === r.id && live.text) || "Reviewing…"
-                        : r.status === "FAILED"
-                          ? <span className="text-danger">{r.error}</span>
-                          : "Cancelled.")}
+                  <div className={`mt-2 max-h-80 overflow-y-auto rounded-xl bg-violet-soft p-3 text-sm ${r.review ? "" : "whitespace-pre-wrap"}`} data-testid="review">
+                    {r.review ? (
+                      <Markdown text={r.review} />
+                    ) : r.status === "RUNNING" || r.status === "QUEUED" ? (
+                      (live?.kind === "review" && live.itemId === r.id && live.text) || "Reviewing…"
+                    ) : r.status === "FAILED" ? (
+                      <span className="text-danger">{r.error}</span>
+                    ) : (
+                      "Cancelled."
+                    )}
                   </div>
                 </div>
               </article>
@@ -262,28 +286,59 @@ function ResponseBox({ detail, disabled, onSubmit }: { detail: Detail; disabled:
 
 function Notes({ id, initial }: { id: string; initial: string }) {
   const [value, setValue] = useState(initial);
-  const [saved, setSaved] = useState<"idle" | "saving" | "saved">("idle");
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const save = (v: string) => {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(async () => {
-      setSaved("saving");
-      await fetch(`/api/tasks/${id}`, {
+  const [state, setState] = useState<"idle" | "saving" | "saved" | "failed">("idle");
+  const unsaved = useRef<string | null>(null); // the latest edit not yet sent
+  const queue = useRef(Promise.resolve()); // one PATCH at a time, so an older save never lands last
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  const flush = useCallback(() => {
+    clearTimeout(timer.current);
+    const notes = unsaved.current;
+    if (notes === null) return;
+    unsaved.current = null;
+    queue.current = queue.current.then(async () => {
+      // keepalive lets the last save finish after the page is left.
+      const ok = await fetch(`/api/tasks/${id}`, {
         method: "PATCH",
+        keepalive: true,
         headers: { "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify({ notes: v }),
-      });
-      setSaved("saved");
-    }, 600);
-  };
+        body: JSON.stringify({ notes }),
+      }).then((r) => r.ok, () => false);
+      if (!ok) unsaved.current ??= notes;
+      setState(!ok ? "failed" : unsaved.current === null ? "saved" : "saving");
+    });
+  }, [id]);
+
+  // "← My tasks" unmounts this and closing the tab fires pagehide: send the last edit either way.
+  useEffect(() => {
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, [flush]);
+
   return (
     <section className="mt-8 rounded-2xl border border-border bg-card p-5" aria-labelledby="notes-h">
       <div className="flex items-center justify-between">
         <h2 id="notes-h" className="font-semibold">
           Private notes
         </h2>
-        <span className="text-xs text-muted" aria-live="polite">
-          {saved === "saving" ? "Saving…" : saved === "saved" ? "Saved" : "Only you can see these"}
+        <span className={`text-xs ${state === "failed" ? "text-danger" : "text-muted"}`} aria-live="polite">
+          {state === "failed" ? (
+            <>
+              Not saved.{" "}
+              <button type="button" onClick={flush} className="font-semibold underline">
+                Retry
+              </button>
+            </>
+          ) : state === "saving" ? (
+            "Saving…"
+          ) : state === "saved" ? (
+            "Saved"
+          ) : (
+            "Only you can see these"
+          )}
         </span>
       </div>
       <label htmlFor="notes" className="sr-only">
@@ -295,7 +350,10 @@ function Notes({ id, initial }: { id: string; initial: string }) {
         maxLength={20_000}
         onChange={(e) => {
           setValue(e.target.value);
-          save(e.target.value);
+          unsaved.current = e.target.value;
+          setState("saving");
+          clearTimeout(timer.current);
+          timer.current = setTimeout(flush, 600);
         }}
         rows={4}
         className="mt-3 w-full resize-y rounded-xl border border-border bg-background p-3 text-sm outline-none focus:border-gold"

@@ -7,7 +7,7 @@ import { ActionForm } from "./action-form";
 
 const input = "w-full rounded-lg border border-border bg-background px-3 py-2 text-sm outline-none focus:border-gold";
 const area = `${input} font-mono text-[13px] leading-relaxed`;
-const MODEL_SUGGESTIONS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1", "claude-opus-5"];
+const MODEL_SUGGESTIONS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
 
 // ---------- budget banner (FR-88: admin alerted at 80%, tasks refused at 100%) ----------
 

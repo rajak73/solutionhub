@@ -12,10 +12,10 @@ export const GET = route(async (req) => {
   return json({ ...list, limits });
 });
 
-/** POST /api/tasks { taskId, templateId } (FR-81/87/88): validates, checks limits, queues generation. */
+/** POST /api/tasks { taskId, templateId, brief? } (FR-81/87/88): validates, checks limits, queues generation. */
 export const POST = route(async (req) => {
   const { session, ip } = await expertRequest(req);
   const body = await readBody(req);
-  const r = await createTask(session.uid, str(body, "taskId", 100), Number(body.templateId), ip);
+  const r = await createTask(session.uid, str(body, "taskId", 100), Number(body.templateId), ip, typeof body.brief === "string" ? body.brief : "");
   return json(r, r.existing ? 200 : 201);
 });

@@ -3,7 +3,7 @@ import { config } from "../config";
 import { AiCallError, type AiProvider, type AiRequest, type AiResult } from "./types";
 
 // Models that accept the server-side refusal fallback (`fallbacks: "default"`).
-const FALLBACK_MODELS = new Set(["claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"]);
+const FALLBACK_MODELS = new Set(["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"]);
 
 let client: Anthropic | null = null;
 function getClient() {

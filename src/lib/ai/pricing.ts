@@ -1,11 +1,12 @@
 import { config } from "../config";
 
 /**
- * USD per million tokens (Anthropic first-party prices, Oct 2026). Override or extend with
+ * USD per million tokens (Anthropic first-party prices, Nov 2026). Override or extend with
  * AI_PRICING_JSON, e.g. {"claude-opus-5-5": {"in": 4, "out": 20}}. Cache writes cost 1.25x and
  * cache reads 0.1x the input price.
  */
 export const DEFAULT_PRICES: Record<string, { in: number; out: number }> = {
+  "claude-fable-5-2": { in: 8, out: 40 },
   "claude-fable-5-1": { in: 10, out: 50 },
   "claude-fable-5": { in: 10, out: 50 },
   "claude-opus-5-5": { in: 4, out: 20 },

@@ -46,6 +46,7 @@ describe("template rendering (FR-82)", () => {
     };
     expect(fields({ userPromptTemplate: "no id" }).userPromptTemplate).toMatch(/task_id/);
     expect(fields({ systemPrompt: "{{api_key}}" }).systemPrompt).toMatch(/Unknown placeholder/);
+    expect(fields({ userPromptTemplate: "Task ID: {{task_id}}\n{{task_brief}}", reviewPrompt: "Brief: {{task_brief}}" })).toEqual({});
     expect(fields({ effort: "max" }).effort).toBeTruthy();
     expect(fields({ maxOutputTokens: 200000 }).maxOutputTokens).toBeTruthy();
     expect(fields({ generationModel: "Claude Opus!" }).generationModel).toBeTruthy();
@@ -170,6 +171,9 @@ describe("ownership (AC-28)", () => {
     expect(await getOwnedTask(other.id, id)).toBeNull();
     await expect(taskDetail(other.id, id)).rejects.toMatchObject({ status: 404 });
     await expect(updateNotes(other.id, id, "x")).rejects.toMatchObject({ status: 404 });
+    await updateNotes(owner.id, id, "keep me");
+    await expect(updateNotes(owner.id, id, undefined)).rejects.toMatchObject({ status: 400 });
+    expect((await taskDetail(owner.id, id)).notes).toBe("keep me");
     await expect(taskDetail(owner.id, "not-a-uuid")).rejects.toMatchObject({ status: 404 });
     const d = await taskDetail(owner.id, id);
     expect(JSON.stringify(d)).not.toMatch(/system_prompt|user_prompt_template|review_prompt/);
