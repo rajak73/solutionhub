@@ -11,5 +11,5 @@ export const GET = route(async (req, ctx: RouteContext<"/api/tasks/[id]">) => {
 export const PATCH = route(async (req, ctx: RouteContext<"/api/tasks/[id]">) => {
   const { session } = await expertRequest(req);
   const body = await readBody(req);
-  return json(await updateNotes(session.uid, await taskIdParam(ctx), typeof body.notes === "string" ? body.notes : ""));
+  return json(await updateNotes(session.uid, await taskIdParam(ctx), body.notes));
 });

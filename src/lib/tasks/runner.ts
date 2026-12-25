@@ -9,7 +9,7 @@ import { appendLive, clearLive, publishTaskEvent, resetLive } from "./events";
 import { afterAiCall, budgetStatus, BUDGET_REACHED_MESSAGE, maybeAlertAdmins } from "./limits";
 import type { AiJob } from "./queue";
 import { cancelKey } from "./service";
-import { getTemplate, renderTemplate } from "./templates";
+import { getTemplate, placeholdersIn, renderTemplate, type TemplateRow } from "./templates";
 
 const REVIEW_MAX_TOKENS = 16_000;
 const CANCEL_POLL_MS = 400;
@@ -22,6 +22,16 @@ type Ctx = { attempt: number; attempts: number };
 
 function dateIn(tz: string) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: tz, dateStyle: "short" }).format(new Date());
+}
+
+function promptValues(row: { task_code: string; brief: string; full_name: string }, template: TemplateRow) {
+  return { task_id: row.task_code, task_brief: row.brief, expert_name: row.full_name, date: dateIn(config.ai.limitTimeZone), template_name: template.name };
+}
+
+/** The brief, put first in the user message, unless the template places it itself with {{task_brief}}. */
+function briefFirst(brief: string, ...templates: string[]) {
+  const placed = templates.some((t) => placeholdersIn(t).includes("task_brief"));
+  return brief && !placed ? `<task_brief>\n${brief}\n</task_brief>\n\n` : "";
 }
 
 export async function runJob(job: AiJob, ctx: Ctx) {
@@ -136,10 +146,11 @@ async function runGeneration(job: Extract<AiJob, { kind: "generate" }>, ctx: Ctx
     effort: Effort;
     user_id: number;
     task_code: string;
+    brief: string;
     template_id: number;
     full_name: string;
   }>(
-    `SELECT g.status, g.runs, g.model, g.effort, t.user_id, t.task_id AS task_code, t.template_id, u.full_name
+    `SELECT g.status, g.runs, g.model, g.effort, t.user_id, t.task_id AS task_code, t.brief, t.template_id, u.full_name
        FROM task_generations g JOIN tasks t ON t.id = g.task_id JOIN users u ON u.id = t.user_id
       WHERE g.id = $1`,
     [job.generationId],
@@ -163,12 +174,7 @@ async function runGeneration(job: Extract<AiJob, { kind: "generate" }>, ctx: Ctx
   });
 
   const template = (await getTemplate(row.template_id))!; // the version pinned to this task (AC-30)
-  const values = {
-    task_id: row.task_code,
-    expert_name: row.full_name,
-    date: dateIn(config.ai.limitTimeZone),
-    template_name: template.name,
-  };
+  const values = promptValues(row, template);
   const out = await callAi({
     taskId: job.taskId,
     userId: row.user_id,
@@ -180,7 +186,7 @@ async function runGeneration(job: Extract<AiJob, { kind: "generate" }>, ctx: Ctx
       effort: row.effort,
       maxOutputTokens: template.max_output_tokens,
       system: renderTemplate(template.system_prompt, values),
-      user: renderTemplate(template.user_prompt_template, values),
+      user: briefFirst(row.brief, template.system_prompt, template.user_prompt_template) + renderTemplate(template.user_prompt_template, values),
       run: job.run,
       attempt: ctx.attempt,
     },
@@ -236,11 +242,12 @@ async function runReview(job: Extract<AiJob, { kind: "review" }>, ctx: Ctx) {
     generation_version: number;
     user_id: number;
     task_code: string;
+    brief: string;
     template_id: number;
     full_name: string;
   }>(
     `SELECT r.status, r.runs, r.pasted_text, r.review_model, r.generation_version, t.user_id, t.task_id AS task_code,
-            t.template_id, u.full_name
+            t.brief, t.template_id, u.full_name
        FROM task_responses r JOIN tasks t ON t.id = r.task_id JOIN users u ON u.id = t.user_id
       WHERE r.id = $1`,
     [job.responseId],
@@ -265,7 +272,7 @@ async function runReview(job: Extract<AiJob, { kind: "review" }>, ctx: Ctx) {
   });
 
   const template = (await getTemplate(row.template_id))!;
-  const values = { task_id: row.task_code, expert_name: row.full_name, date: dateIn(config.ai.limitTimeZone), template_name: template.name };
+  const values = promptValues(row, template);
   const out = await callAi({
     taskId: job.taskId,
     userId: row.user_id,
@@ -277,7 +284,7 @@ async function runReview(job: Extract<AiJob, { kind: "review" }>, ctx: Ctx) {
       effort: config.ai.reviewEffort,
       maxOutputTokens: REVIEW_MAX_TOKENS,
       system: renderTemplate(template.review_prompt, values),
-      user: [
+      user: briefFirst(row.brief, template.review_prompt) + [
         `Task ID: ${row.task_code}`,
         "",
         "<ai_draft>",

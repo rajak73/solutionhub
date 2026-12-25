@@ -96,6 +96,14 @@ describe("POST /api/tasks (AC-22, FR-81, FR-87)", () => {
     }
     expect((await newTask(expert, 999999)).json.fields.templateId).toBeTruthy();
   });
+  it("keeps the brief and shows it on the task; refuses one over 50,000 characters", async () => {
+    const r = await api(expert, "POST", "/api/tasks", { taskId: "TSK-BRIEF-1", templateId: fast.id, brief: "  Find x if 2x + 3 = 11.\r\n  " });
+    expect(r.status).toBe(201);
+    expect((await api(expert, "GET", `/api/tasks/${r.json.id}`)).json.brief).toBe("Find x if 2x + 3 = 11.");
+    const long = await api(expert, "POST", "/api/tasks", { taskId: "TSK-BRIEF-2", templateId: fast.id, brief: "x".repeat(50_001) });
+    expect(long.status).toBe(400);
+    expect(long.json.fields.brief).toMatch(/50,000/);
+  });
 });
 
 describe("generation → response → review (AC-23, AC-24, FR-83..85)", () => {
@@ -130,6 +138,9 @@ describe("generation → response → review (AC-23, AC-24, FR-83..85)", () => {
   it("notes save (FR-86)", async () => {
     const t = await newTask(expert, fast.id);
     expect((await api(expert, "PATCH", `/api/tasks/${t.json.id}`, { notes: "check units" })).status).toBe(200);
+    expect((await api(expert, "GET", `/api/tasks/${t.json.id}`)).json.notes).toBe("check units");
+    // A PATCH without notes is refused instead of wiping them.
+    expect((await api(expert, "PATCH", `/api/tasks/${t.json.id}`, {})).status).toBe(400);
     expect((await api(expert, "GET", `/api/tasks/${t.json.id}`)).json.notes).toBe("check units");
   });
 });

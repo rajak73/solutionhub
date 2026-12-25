@@ -4,10 +4,8 @@ import { Logo } from "./logo";
 import { UserMenu } from "./user-menu";
 
 const NAV_LINKS = [
-  { href: "/#subjects", label: "Subjects" },
-  { href: "/#inside", label: "What's inside" },
   { href: "/#how-it-works", label: "How it works" },
-  { href: "/#why", label: "Why us" },
+  { href: "/#security", label: "Security" },
 ];
 
 export function Navbar() {

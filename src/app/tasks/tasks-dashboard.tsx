@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { FormAlert, inputClass } from "@/components/form";
+import { Field, FormAlert, inputClass } from "@/components/form";
 import { StatusPill } from "@/components/tasks/status-pill";
 import { postJson } from "@/lib/api-client";
 
@@ -143,7 +143,7 @@ export function TasksDashboard({ firstName }: { firstName: string }) {
   );
 }
 
-/** FR-81: Task ID + template; an existing Task ID opens the existing record (FR-87). */
+/** FR-81: Task ID + template + brief; an existing Task ID opens the existing record (FR-87). */
 function NewTaskDialog({ onClose }: { onClose: () => void }) {
   const router = useRouter();
   const ref = useRef<HTMLDialogElement>(null);
@@ -173,7 +173,11 @@ function NewTaskDialog({ onClose }: { onClose: () => void }) {
     setPending(true);
     setError(undefined);
     setFields({});
-    const r = await postJson<{ id: string; existing: boolean }>("/api/tasks", { taskId, templateId: Number(f.get("templateId")) });
+    const r = await postJson<{ id: string; existing: boolean }>("/api/tasks", {
+      taskId,
+      templateId: Number(f.get("templateId")),
+      brief: String(f.get("brief") ?? ""),
+    });
     if (r.ok) {
       ref.current?.close();
       return router.push(`/tasks/${r.id}${r.existing ? "?existing=1" : ""}`);
@@ -187,7 +191,7 @@ function NewTaskDialog({ onClose }: { onClose: () => void }) {
     <dialog
       ref={ref}
       onClose={onClose}
-      className="m-auto w-[min(92vw,30rem)] rounded-2xl border-2 border-foreground bg-card p-0 text-foreground shadow-[6px_6px_0_var(--foreground)] backdrop:bg-black/40"
+      className="m-auto w-[min(92vw,36rem)] rounded-2xl border-2 border-foreground bg-card p-0 text-foreground shadow-[6px_6px_0_var(--foreground)] backdrop:bg-black/40"
     >
       <form onSubmit={onSubmit} className="space-y-5 p-6" noValidate>
         <div className="flex items-start justify-between">
@@ -230,6 +234,17 @@ function NewTaskDialog({ onClose }: { onClose: () => void }) {
           {templates?.length === 0 && <p className="text-[13px] text-danger">No active templates. Ask an admin to add one.</p>}
           {fields.templateId && <p className="text-[13px] text-danger">{String(fields.templateId)}</p>}
         </div>
+        <Field id="brief" label="Task brief" error={fields.brief} hint="Paste the problem statement and any constraints. Without it Claude only sees the Task ID.">
+          <textarea
+            id="brief"
+            name="brief"
+            rows={6}
+            maxLength={50_000}
+            placeholder="Paste the task here…"
+            aria-invalid={!!fields.brief || undefined}
+            className={`${inputClass} resize-y`}
+          />
+        </Field>
         <button
           type="submit"
           disabled={pending || !templates?.length}

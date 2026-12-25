@@ -14,6 +14,7 @@ import { TASK_ID_RE, getTemplate } from "./templates";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const MAX_RESPONSE_CHARS = 100_000; // FR-84
+export const MAX_BRIEF_CHARS = 50_000;
 
 const notFound = () => new ServiceError(404, "NOT_FOUND", "Task not found.");
 
@@ -27,6 +28,7 @@ type TaskRow = {
   generated_output: string | null;
   current_generation: number;
   expert_notes: string;
+  brief: string;
   error_message: string | null;
   created_at: Date;
   updated_at: Date;
@@ -88,13 +90,13 @@ export async function limitsFor(userId: number) {
 
 // ---------- create (FR-81, FR-87, AC-22) ----------
 
-export async function createTask(userId: number, rawTaskId: string, templateId: number, ip: string) {
+export async function createTask(userId: number, rawTaskId: string, templateId: number, ip: string, rawBrief = "") {
   const taskId = rawTaskId.trim();
-  if (!TASK_ID_RE.test(taskId)) {
-    throw new ServiceError(400, "VALIDATION", "Please fix the highlighted fields.", {
-      taskId: "Task ID: 3–64 characters, letters, digits, - and _ only.",
-    });
-  }
+  const brief = rawBrief.replace(/\r\n/g, "\n").trim();
+  const fields: Record<string, string> = {};
+  if (!TASK_ID_RE.test(taskId)) fields.taskId = "Task ID: 3–64 characters, letters, digits, - and _ only.";
+  if (brief.length > MAX_BRIEF_CHARS) fields.brief = `Keep the brief under ${MAX_BRIEF_CHARS.toLocaleString("en-IN")} characters.`;
+  if (Object.keys(fields).length) throw new ServiceError(400, "VALIDATION", "Please fix the highlighted fields.", fields);
   if ((await hit(`task-create:${userId}`, 60_000)) > config.ai.taskCreatePerMin) {
     throw new ServiceError(429, "RATE_LIMITED", "Too many new tasks at once. Wait a minute and try again.");
   }
@@ -114,9 +116,9 @@ export async function createTask(userId: number, rawTaskId: string, templateId: 
       await assertCanGenerate(client, userId); // FR-88: before any AI call
       const t = (
         await client.query<{ id: string }>(
-          `INSERT INTO tasks (user_id, task_id, template_id, template_version, status, current_generation)
-           VALUES ($1, $2, $3, $4, 'QUEUED', 1) RETURNING id`,
-          [userId, taskId, template.id, template.version],
+          `INSERT INTO tasks (user_id, task_id, template_id, template_version, status, current_generation, brief)
+           VALUES ($1, $2, $3, $4, 'QUEUED', 1, $5) RETURNING id`,
+          [userId, taskId, template.id, template.version, brief],
         )
       ).rows[0];
       const g = (
@@ -163,6 +165,7 @@ export async function taskDetail(userId: number, id: string) {
     status: t.status,
     errorMessage: t.error_message,
     template: { name: template?.name ?? "", version: t.template_version },
+    brief: t.brief,
     generatedOutput: t.generated_output,
     currentGeneration: t.current_generation,
     generations: generations.map((g) => ({
@@ -243,7 +246,7 @@ export async function regenerate(userId: number, id: string, ip: string) {
       )
     ).rows[0];
     await moveStatus(client, t.id, "QUEUED", ", current_generation = $4, error_message = NULL", [version]);
-    await audit("TASK_CREATED", { userId, ip, client, details: { task: t.id, regenerate: version } });
+    await audit("TASK_REGENERATED", { userId, ip, client, details: { task: t.id, version } });
     return { taskId: t.id, generationId: g.id, version };
   });
   const jobId = await enqueue({ kind: "generate", taskId: q.taskId, generationId: q.generationId, run: 1 });
@@ -338,7 +341,8 @@ export async function retry(userId: number, id: string, ip: string) {
 
 // ---------- notes (FR-86) ----------
 
-export async function updateNotes(userId: number, id: string, notes: string) {
+export async function updateNotes(userId: number, id: string, notes: unknown) {
+  if (typeof notes !== "string") throw new ServiceError(400, "VALIDATION", "Send the notes as text.");
   if (notes.length > 20_000) throw new ServiceError(400, "VALIDATION", "Notes are too long (max 20,000 characters).");
   const t = await ownTask(userId, id);
   await pool.query("UPDATE tasks SET expert_notes = $2 WHERE id = $1", [t.id, notes]);

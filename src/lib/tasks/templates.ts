@@ -7,8 +7,8 @@ import { ServiceError } from "../errors";
 
 // ---------- placeholders (FR-82) ----------
 
-export const GENERATION_PLACEHOLDERS = ["task_id", "expert_name", "date", "template_name"] as const;
-export const REVIEW_PLACEHOLDERS = ["task_id", "expert_name", "date", "template_name"] as const;
+export const GENERATION_PLACEHOLDERS = ["task_id", "task_brief", "expert_name", "date", "template_name"] as const;
+export const REVIEW_PLACEHOLDERS = GENERATION_PLACEHOLDERS;
 const PLACEHOLDER_RE = /\{\{\s*([a-z_]+)\s*\}\}/g;
 
 export function placeholdersIn(text: string) {

@@ -1,10 +1,10 @@
 # SolutionHub
 
-Problems, explanations and golden solutions, behind the **Single-Device Account Lock (SDAL)**:
+An invite-only expert workspace behind the **Single-Device Account Lock (SDAL)**:
 every account is created by an admin, works on exactly one browser, and locks the moment
 it's used anywhere else. Logins from VPNs, proxies, Tor and data centres are refused.
 
-Logged-in experts also get a **task workspace** (BRD v1.2 §7H): enter a Task ID, Claude drafts
+Logged-in experts get a **task workspace** (BRD v1.2 §7H): enter a Task ID and its brief, Claude drafts
 the work in the background and streams it to the page, the expert pastes their own response and a
 second model reviews it.
 
